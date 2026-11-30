@@ -84,7 +84,10 @@ export class SandboxedFrameExecutor implements DetailedExecutor {
           if (typeof fn !== "function") throw new Error(`Tool "${data.name}" not found`);
           const args = JSON.parse(data.argsJson);
           const value = await fn(...(Array.isArray(args) ? args : []));
-          reply = { ok: true, valueJson: JSON.stringify(value === undefined ? null : value) };
+          const valueJson = JSON.stringify(value === undefined ? null : value);
+          // A function or symbol stringifies to undefined; the script gets a rejection instead of a hang.
+          if (typeof valueJson !== "string") throw new TypeError(`${data.provider}.${data.name}() returned a value that is not JSON-serializable`);
+          reply = { ok: true, valueJson };
         } catch (err) {
           reply = { ok: false, error: serializeHostError(err) };
         }
@@ -117,6 +120,7 @@ export class SandboxedFrameExecutor implements DetailedExecutor {
 
   private connect(): Promise<Window> {
     let frame = this.options.frame;
+    let created = false;
     if (!frame) {
       const doc = (globalThis as any).document as Document | undefined;
       if (!doc?.body)
@@ -125,6 +129,7 @@ export class SandboxedFrameExecutor implements DetailedExecutor {
       frame.src = this.options.src!;
       frame.hidden = true;
       doc.body.append(frame);
+      created = true;
     }
     const target = frame;
     const readyTimeoutMs = this.options.readyTimeoutMs ?? 10_000;
@@ -133,6 +138,8 @@ export class SandboxedFrameExecutor implements DetailedExecutor {
         clearInterval(ping);
         clearTimeout(timer);
         removeEventListener("message", onMessage);
+        // A frame this attempt created and that never answered is of no use to a retry.
+        if (err && created) target.remove();
         if (err) reject(err);
         else resolve(target.contentWindow!);
       };

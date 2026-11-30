@@ -55,10 +55,15 @@ for (const kind of kinds) {
       expect(await run(page, kind, "const a = {}; a.a = a; return a;")).toMatchObject({ ok: false, error: { name: "TypeError" } });
       expect(await run(page, kind, `throw new RangeError("out")`)).toMatchObject({ ok: false, error: { name: "RangeError", message: "out" } });
       const started = Date.now();
-      expect(await run(page, kind, "while (true) {}", 500)).toMatchObject({ ok: false, error: { name: "TimeoutError" } });
+      // The same executor runs both scripts: a global set before the timeout must not reach the next one.
+      expect(await run(page, kind, "globalThis.leftover = 1; while (true) {}", 500)).toMatchObject({ ok: false, error: { name: "TimeoutError" } });
       expect(Date.now() - started).toBeLessThan(3000);
-      // A fresh sandbox for the next script.
       expect(await run(page, kind, "return typeof leftover", 500)).toMatchObject({ ok: true, value: "undefined" });
+      // A host value that JSON cannot carry rejects the call instead of leaving it pending.
+      expect(await run(page, kind, `try { await codemode.fn(); return "resolved"; } catch (e) { return e.name; }`, 2000)).toMatchObject({
+        ok: true,
+        value: "TypeError",
+      });
       await page.close();
     });
 
@@ -92,6 +97,19 @@ for (const kind of kinds) {
     });
   });
 }
+
+test("a sandbox page that never answers fails the script and leaves no frame behind", async ({ extension, baseURL }) => {
+  const page = await hostPage(extension);
+  const tab = await openTab(extension, `${baseURL}/`);
+  const r = await page.evaluate((tabId) => (self as any).unanswered(tabId), tab.tabId);
+  expect(r.results).toEqual([
+    { ok: false, error: { name: "Error", message: "The sandbox page did not answer within 300 ms" } },
+    { ok: false, error: { name: "Error", message: "The sandbox page did not answer within 300 ms" } },
+  ]);
+  expect(r.frames).toBe(0);
+  await tab.page.close();
+  await page.close();
+});
 
 test("the frame's worker has no network, storage, DOM or extension APIs", async ({ extension, baseURL }) => {
   const page = await hostPage(extension);

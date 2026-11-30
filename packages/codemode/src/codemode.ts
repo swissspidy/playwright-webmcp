@@ -308,8 +308,18 @@ export class CodeMode {
     try {
       const providers = this.providers(host);
       const executor = this.options.executor ?? new QuickJSExecutor(this.options);
-      if (typeof (executor as Partial<DetailedExecutor>).run === "function") sandbox = await (executor as DetailedExecutor).run(code, providers);
-      else {
+      if (typeof (executor as Partial<DetailedExecutor>).run === "function") {
+        try {
+          sandbox = await (executor as DetailedExecutor).run(code, providers);
+        } catch (err) {
+          // The executor itself failed (e.g. its sandbox page never answered): a failed run, not a throw.
+          sandbox = {
+            ok: false,
+            error: { name: err instanceof Error ? err.name : "Error", message: err instanceof Error ? err.message : String(err) },
+            logs: [],
+          };
+        }
+      } else {
         const r = await executor.execute(code, providers);
         const logs = (r.logs ?? []).map(parseLog);
         sandbox = r.error === undefined ? { ok: true, value: r.result ?? null, logs } : { ok: false, error: { name: "Error", message: r.error }, logs };

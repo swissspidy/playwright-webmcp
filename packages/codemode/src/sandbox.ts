@@ -148,10 +148,17 @@ export async function runInSandbox(code: string, host: HostHandler, extraPrelude
       Promise.resolve()
         .then(() => host(op, JSON.parse(payloadText)))
         .then(
-          (value) => JSON.stringify({ ok: true, value: value === undefined ? null : value }),
+          (value) => {
+            const json = JSON.stringify(value === undefined ? null : value);
+            // A function or symbol would vanish from the reply; reject the call instead, as the frame executor does.
+            if (typeof json !== "string") throw new TypeError(`The host returned a value for "${op}" that is not JSON-serializable`);
+            return `{"ok":true,"value":${json}}`;
+          },
           (err) => JSON.stringify({ ok: false, error: serializeHostError(err) }),
         )
-        .catch((err) => JSON.stringify({ ok: false, error: { name: "Error", message: `Host result could not be serialized: ${err}` } }))
+        .catch((err) =>
+          JSON.stringify({ ok: false, error: { name: err?.name || "Error", message: `Host result could not be serialized: ${err?.message ?? err}` } }),
+        )
         .then((json) => {
           if (disposed || settled) return;
           const s = ctx.newString(json);

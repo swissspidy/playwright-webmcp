@@ -337,16 +337,16 @@ How the two compare:
 | Separate CPU-slice limit | yes                                                   | no                                                                    |
 | Network                  | none (no such globals)                                | blocked by the sandbox page's CSP                                     |
 
-Medians of 5 runs in Chrome 158 on a Linux container (`tests/sandbox-frame.spec.ts` prints them):
+Medians of 5 runs with one executor of each kind, in Chrome 158 on a Linux container (`tests/sandbox-frame.spec.ts` prints them):
 
 | Script                    | QuickJS | Sandboxed frame |
 | ------------------------- | ------- | --------------- |
-| A trivial script          | 3 ms    | 21 ms           |
-| Sum of primes below 300k  | 512 ms  | 52 ms           |
-| Sort and group 50k rows   | 102 ms  | 41 ms           |
-| 200 sequential host calls | 11 ms   | 40 ms           |
+| A trivial script          | 4 ms    | 8 ms            |
+| Sum of primes below 300k  | 530 ms  | 35 ms           |
+| Sort and group 50k rows   | 92 ms   | 31 ms           |
+| 200 sequential host calls | 10 ms   | 26 ms           |
 
-The frame costs about 20 ms per script (a new worker, and the messages through the frame) and about 0.15 ms more per tool call. It pays off for scripts that compute a lot. QuickJS remains the default: it runs anywhere, including the extension's service worker, and it limits memory.
+The frame costs about 5 ms more per script (a new worker, and the messages through the frame) and about 0.08 ms more per tool call; its iframe loads once, on the first script. Reuse one executor. It pays off for scripts that compute a lot. QuickJS remains the default: it runs anywhere, including the extension's service worker, and it limits memory.
 
 ## How navigation is handled
 

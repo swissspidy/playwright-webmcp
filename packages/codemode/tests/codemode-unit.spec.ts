@@ -386,3 +386,17 @@ test("an executor with run() keeps error names and log levels", async () => {
   expect(r.error).toMatchObject({ name: "ToolUnavailableError" });
   expect(r.logs).toEqual([{ level: "warn", text: "looked" }]);
 });
+
+test("an executor whose run() rejects yields a failed result instead of a throw", async () => {
+  const { cm } = await setup({
+    executor: {
+      execute: async () => ({ result: undefined }),
+      run: async () => {
+        throw Object.assign(new Error("The sandbox page did not answer within 300 ms"), { name: "SandboxUnavailableError" });
+      },
+    } as any,
+  });
+  const r = await cm.execute("return 1");
+  expect(r.ok).toBe(false);
+  expect(r.error).toEqual({ name: "SandboxUnavailableError", message: "The sandbox page did not answer within 300 ms" });
+});
