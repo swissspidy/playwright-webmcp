@@ -93,7 +93,7 @@ export class ToolRegistry implements ToolSource {
   private readonly listeners = new Set<() => void>();
   private readonly loadListeners = new Set<() => void>();
   /** Told when the main frame moves to a history entry without a load event: same document, or restored from the back/forward cache. */
-  private readonly historyListeners = new Set<() => void>();
+  private readonly historyListeners = new Set<(url: string) => void>();
   private readonly loading = new Set<string>();
   private lastChange = Date.now();
   /** When the main frame last loaded a new document (or when the registry started). */
@@ -137,7 +137,7 @@ export class ToolRegistry implements ToolSource {
     s.on("Page.frameNavigated", (p) => {
       this.onFrameNavigated(p.frame);
       // A page restored from the back/forward cache fires no load event.
-      if (!p.frame.parentId && p.type === "BackForwardCacheRestore") for (const l of [...this.historyListeners]) l();
+      if (!p.frame.parentId && p.type === "BackForwardCacheRestore") for (const l of [...this.historyListeners]) l(p.frame.url + (p.frame.urlFragment ?? ""));
     });
     s.on("Page.frameDetached", (p) => this.dropFrame(p.frameId));
     // History API and fragment navigations: same document, same tools, new URL.
@@ -146,7 +146,7 @@ export class ToolRegistry implements ToolSource {
       if (!frame) return;
       frame.url = p.url;
       this.changed();
-      if (p.frameId === this.mainFrameId) for (const l of [...this.historyListeners]) l();
+      if (p.frameId === this.mainFrameId) for (const l of [...this.historyListeners]) l(p.url);
     });
     // A frame that is loading is about to replace its tools; settle() waits for it.
     s.on("Page.frameStartedLoading", (p) => {
@@ -332,7 +332,7 @@ export class ToolRegistry implements ToolSource {
     const entry = entries?.[currentIndex - 1];
     if (!entry) return false;
     // The entry may be in the same document or in the back/forward cache, which fire no load event.
-    const { loaded } = await this.withLoadWait(timeoutMs, () => this.session.send("Page.navigateToHistoryEntry", { entryId: entry.id }), true);
+    const { loaded } = await this.withLoadWait(timeoutMs, () => this.session.send("Page.navigateToHistoryEntry", { entryId: entry.id }), entry.url);
     await loaded.promise;
     await this.settle();
     return true;
@@ -345,8 +345,8 @@ export class ToolRegistry implements ToolSource {
   }
 
   /** Start waiting for the load event, then send the command; stop waiting if the command fails. */
-  private async withLoadWait<T>(timeoutMs: number, command: () => Promise<T>, history = false) {
-    const loaded = this.waitForLoad(timeoutMs, history);
+  private async withLoadWait<T>(timeoutMs: number, command: () => Promise<T>, historyUrl?: string) {
+    const loaded = this.waitForLoad(timeoutMs, historyUrl);
     // Observed right away, so a load timeout nobody awaits (the command failed) is no unhandled rejection.
     loaded.promise.catch(() => {});
     try {
@@ -357,14 +357,17 @@ export class ToolRegistry implements ToolSource {
     }
   }
 
-  /** `history`: a history navigation, which also ends without a load event (same document, back/forward cache). */
-  private waitForLoad(timeoutMs: number, history = false): { promise: Promise<void>; cancel: () => void } {
+  /**
+   * `historyUrl`: the URL of the history entry being navigated to. Such a navigation can also end
+   * without a load event (same document, back/forward cache); only one that reaches this URL counts.
+   */
+  private waitForLoad(timeoutMs: number, historyUrl?: string): { promise: Promise<void>; cancel: () => void } {
     let cancel = () => {};
     const promise = new Promise<void>((resolve, reject) => {
       const stop = () => {
         clearTimeout(timer);
         this.loadListeners.delete(done);
-        this.historyListeners.delete(done);
+        this.historyListeners.delete(onHistory);
       };
       const done = () => {
         stop();
@@ -374,9 +377,13 @@ export class ToolRegistry implements ToolSource {
         stop();
         reject(new Error(`Page did not finish loading within ${timeoutMs} ms`));
       }, timeoutMs);
+      // Another same-document navigation (the page's own pushState, say) is not this one.
+      const onHistory = (url: string) => {
+        if (historyUrl !== undefined && sameUrl(url, historyUrl)) done();
+      };
       cancel = done;
       this.loadListeners.add(done);
-      if (history) this.historyListeners.add(done);
+      if (historyUrl !== undefined) this.historyListeners.add(onHistory);
     });
     return { promise, cancel };
   }
@@ -456,4 +463,13 @@ export class ToolRegistry implements ToolSource {
 
 function key(frameId: string, name: string) {
   return `${frameId}::${name}`;
+}
+
+/** Whether two URLs name the same history entry, after normalization. */
+function sameUrl(a: string, b: string): boolean {
+  try {
+    return new URL(a).href === new URL(b).href;
+  } catch {
+    return a === b;
+  }
 }

@@ -121,6 +121,12 @@ test("back() ends on a same-document entry or a back/forward cache restore, and 
   started = Date.now();
   expect(await r.back(2000)).toBe(true);
   expect(Date.now() - started).toBeLessThan(1000);
+  // A same-document navigation elsewhere (the page's own pushState) is not the requested entry.
+  s.commands["Page.navigateToHistoryEntry"] = () => {
+    setTimeout(() => s.emit("Page.navigatedWithinDocument", { frameId: "main", url: "http://shop/#elsewhere" }), 5);
+    return {};
+  };
+  await expect(r.back(200)).rejects.toThrow("did not finish loading within 200 ms");
   // Nothing ends the navigation: back() fails instead of claiming it went back.
   s.commands["Page.navigateToHistoryEntry"] = () => ({});
   await expect(r.back(100)).rejects.toThrow("did not finish loading within 100 ms");

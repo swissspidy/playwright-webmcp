@@ -45,6 +45,8 @@ export interface SandboxOptions extends SandboxLimits {
 const WASM_PAGE = 64 * 1024;
 /** The WebAssembly memory the QuickJS build needs before any script runs (its declared minimum, 16 MiB). */
 const BASE_PAGES = 256;
+/** The most WebAssembly memory the QuickJS build declares it can use (2 GiB). */
+const MAX_PAGES = 32768;
 
 /**
  * A fresh instance of the built-in QuickJS build, whose WebAssembly memory cannot grow past the base
@@ -53,7 +55,9 @@ const BASE_PAGES = 256;
  * script takes a few milliseconds, and keeps scripts from sharing any memory.
  */
 function cappedQuickJS(memoryLimitBytes: number, wasmLocation?: string): Promise<QuickJSWASMModule> {
-  const wasmMemory = new WebAssembly.Memory({ initial: BASE_PAGES, maximum: BASE_PAGES + Math.ceil(memoryLimitBytes / WASM_PAGE) });
+  // The build cannot use more than MAX_PAGES; a larger limit is that one.
+  const maximum = Math.min(MAX_PAGES, BASE_PAGES + Math.ceil(memoryLimitBytes / WASM_PAGE));
+  const wasmMemory = new WebAssembly.Memory({ initial: BASE_PAGES, maximum });
   const wasmModule = wasmLocation ? compiledWasm(wasmLocation) : undefined;
   return newQuickJSWASMModule(newVariant(RELEASE_SYNC, { wasmMemory, ...(wasmModule ? { wasmModule } : wasmLocation ? { wasmLocation } : {}) }));
 }
@@ -124,6 +128,12 @@ ${extra}
 export async function runInSandbox(code: string, host: HostHandler, extraPrelude = "", limits: SandboxOptions = {}): Promise<SandboxResult> {
   const source = limits.quickjs;
   const memoryLimitBytes = limits.memoryLimitBytes ?? 64 * 1024 * 1024;
+  if (typeof memoryLimitBytes !== "number" || Number.isNaN(memoryLimitBytes) || memoryLimitBytes < 0)
+    return {
+      ok: false,
+      error: { name: "RangeError", message: `memoryLimitBytes must be a number of bytes, at least 0 (got ${String(memoryLimitBytes)})` },
+      logs: [],
+    };
   let QuickJS: QuickJSWASMModule;
   try {
     QuickJS = await (typeof source === "function" ? source() : (source ?? cappedQuickJS(memoryLimitBytes, limits.wasmLocation)));
@@ -134,7 +144,8 @@ export async function runInSandbox(code: string, host: HostHandler, extraPrelude
   }
   const runtime = QuickJS.newRuntime();
   // Still set: it refuses single allocations over the limit early, with a clean "out of memory".
-  runtime.setMemoryLimit(memoryLimitBytes);
+  // QuickJS takes a 32-bit size here; a larger limit (or Infinity) would overflow it.
+  runtime.setMemoryLimit(Math.min(memoryLimitBytes, 2 ** 31 - 1));
   runtime.setMaxStackSize(limits.maxStackBytes ?? 1024 * 1024);
   const timeoutMs = limits.timeoutMs ?? 60_000;
   const cpuSliceMs = limits.cpuSliceMs ?? 5_000;

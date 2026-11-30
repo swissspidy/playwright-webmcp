@@ -145,6 +145,18 @@ test.describe("sandbox", () => {
     });
   });
 
+  test("rejects an invalid memory limit and caps a huge one at what the QuickJS build allows", async () => {
+    for (const memoryLimitBytes of [-1, Number.NaN]) {
+      expect(await runInSandbox("return 1", noHost, "", { memoryLimitBytes })).toMatchObject({
+        ok: false,
+        error: { name: "RangeError", message: expect.stringContaining("memoryLimitBytes must be a number of bytes") },
+      });
+    }
+    for (const memoryLimitBytes of [8 * 2 ** 30, Number.POSITIVE_INFINITY]) {
+      expect(await runInSandbox("return 1", noHost, "", { memoryLimitBytes })).toMatchObject({ ok: true, value: 1 });
+    }
+  });
+
   test("a script can allocate up to its memory limit", async () => {
     const r = await runInSandbox("const a = []; for (let i = 0; i < 100; i++) a.push(new Float64Array(1e4)); return a.length;", noHost, "", {
       memoryLimitBytes: 16 * 1024 * 1024,
