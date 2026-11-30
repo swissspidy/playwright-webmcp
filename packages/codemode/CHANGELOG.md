@@ -1,5 +1,15 @@
 # @swissspidy/webmcp-codemode
 
+## 0.2.0
+
+### Minor Changes
+
+- [#107](https://github.com/swissspidy/playwright-webmcp/pull/107) [`eedb04e`](https://github.com/swissspidy/playwright-webmcp/commit/eedb04ea04858212acb5334f0b316a6fed63a854) Thanks [@swissspidy](https://github.com/swissspidy)! - Run code mode in the browser and in Chrome extensions. The package entry point no longer imports Node built-ins, so it bundles for the browser. In an extension, `chromeTabSource(tabId)` reaches a tab's tools through content scripts and `document.modelContext`, with the `scripting` and `webNavigation` permissions, and `chromeDebuggerSession(tabId)` reaches them through `chrome.debugger`. `CodeMode.create()` now also takes any `ToolSource`, and a new `quickjs` option takes the QuickJS module to run scripts in, for bundles and extensions that load the wasm from their own files.
+
+- [#110](https://github.com/swissspidy/playwright-webmcp/pull/110) [`43c2912`](https://github.com/swissspidy/playwright-webmcp/commit/43c291209cf763848900bc0b883b70b693b8535f) Thanks [@swissspidy](https://github.com/swissspidy)! - Make QuickJS's memory limit a hard limit. QuickJS refused a single allocation over `memoryLimitBytes`, but in its WebAssembly build it did not add up many small ones, so a script could use far more memory than the limit. Each script now runs in its own QuickJS instance whose WebAssembly memory cannot grow past the limit. The new `wasmLocation` option loads QuickJS's wasm from another place (for example a Chrome extension's own files) with the limit intact; a module passed as `quickjs` keeps a best-effort limit. Also: `browser.back()` over CDP now fails when the page does not load instead of reporting success, and returns at once for same-document and back/forward-cache entries; `waitForTool` returns at once for an aborted signal; and the CLI reports the package version to MCP clients.
+
+- [#108](https://github.com/swissspidy/playwright-webmcp/pull/108) [`62188fe`](https://github.com/swissspidy/playwright-webmcp/commit/62188febe7b3b8bbe85581726e5871899a0e3056) Thanks [@swissspidy](https://github.com/swissspidy)! - Add `SandboxedFrameExecutor`, which runs scripts on V8 in a worker inside a sandboxed frame, such as a Chrome extension's manifest sandbox page (served by `serveSandboxFrame()` from `@swissspidy/webmcp-codemode/sandbox-frame`). `CodeMode` now uses any executor's `run()` method, so executors other than QuickJS can keep error names and log levels.
+
 ## 0.1.0
 
 ### Minor Changes
