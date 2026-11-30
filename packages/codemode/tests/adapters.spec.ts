@@ -1,5 +1,6 @@
 import { test, expect, chromium } from "@playwright/test";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
@@ -49,6 +50,9 @@ test("serves code mode over MCP stdio", async ({ baseURL }) => {
   try {
     const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
     expect(init.result.protocolVersion).toBe("2025-06-18");
+    // The package's own version, not a placeholder.
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    expect(init.result.serverInfo).toEqual({ name: "webmcp-codemode", version: pkg.version });
     child.stdin!.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     const list = await rpc("tools/list");
     expect(list.result.tools.map((t: any) => t.name)).toEqual(["webmcp_api", "webmcp_execute"]);

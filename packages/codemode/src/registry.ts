@@ -92,6 +92,8 @@ export class ToolRegistry implements ToolSource {
   private readonly early = new Map<string, Responded>();
   private readonly listeners = new Set<() => void>();
   private readonly loadListeners = new Set<() => void>();
+  /** Told when the main frame moves to a history entry without a load event: same document, or restored from the back/forward cache. */
+  private readonly historyListeners = new Set<() => void>();
   private readonly loading = new Set<string>();
   private lastChange = Date.now();
   /** When the main frame last loaded a new document (or when the registry started). */
@@ -132,7 +134,11 @@ export class ToolRegistry implements ToolSource {
       this.changed();
     });
     s.on("WebMCP.toolResponded", (p) => this.onResponded(p));
-    s.on("Page.frameNavigated", (p) => this.onFrameNavigated(p.frame));
+    s.on("Page.frameNavigated", (p) => {
+      this.onFrameNavigated(p.frame);
+      // A page restored from the back/forward cache fires no load event.
+      if (!p.frame.parentId && p.type === "BackForwardCacheRestore") for (const l of [...this.historyListeners]) l();
+    });
     s.on("Page.frameDetached", (p) => this.dropFrame(p.frameId));
     // History API and fragment navigations: same document, same tools, new URL.
     s.on("Page.navigatedWithinDocument", (p) => {
@@ -140,6 +146,7 @@ export class ToolRegistry implements ToolSource {
       if (!frame) return;
       frame.url = p.url;
       this.changed();
+      if (p.frameId === this.mainFrameId) for (const l of [...this.historyListeners]) l();
     });
     // A frame that is loading is about to replace its tools; settle() waits for it.
     s.on("Page.frameStartedLoading", (p) => {
@@ -192,6 +199,7 @@ export class ToolRegistry implements ToolSource {
 
   /** Resolves with the tool once it is registered, or undefined after `timeoutMs`. */
   waitForTool(name: string, timeoutMs: number, signal?: AbortSignal): Promise<ToolInfo | undefined> {
+    if (signal?.aborted) return Promise.resolve(undefined);
     const found = this.get(name);
     if (found || timeoutMs <= 0) return Promise.resolve(found);
     return new Promise((resolve) => {
@@ -323,8 +331,9 @@ export class ToolRegistry implements ToolSource {
     const { currentIndex, entries } = await this.session.send("Page.getNavigationHistory");
     const entry = entries?.[currentIndex - 1];
     if (!entry) return false;
-    const { loaded } = await this.withLoadWait(timeoutMs, () => this.session.send("Page.navigateToHistoryEntry", { entryId: entry.id }));
-    await loaded.promise.catch(() => {});
+    // The entry may be in the same document or in the back/forward cache, which fire no load event.
+    const { loaded } = await this.withLoadWait(timeoutMs, () => this.session.send("Page.navigateToHistoryEntry", { entryId: entry.id }), true);
+    await loaded.promise;
     await this.settle();
     return true;
   }
@@ -336,8 +345,8 @@ export class ToolRegistry implements ToolSource {
   }
 
   /** Start waiting for the load event, then send the command; stop waiting if the command fails. */
-  private async withLoadWait<T>(timeoutMs: number, command: () => Promise<T>) {
-    const loaded = this.waitForLoad(timeoutMs);
+  private async withLoadWait<T>(timeoutMs: number, command: () => Promise<T>, history = false) {
+    const loaded = this.waitForLoad(timeoutMs, history);
     // Observed right away, so a load timeout nobody awaits (the command failed) is no unhandled rejection.
     loaded.promise.catch(() => {});
     try {
@@ -348,24 +357,26 @@ export class ToolRegistry implements ToolSource {
     }
   }
 
-  private waitForLoad(timeoutMs: number): { promise: Promise<void>; cancel: () => void } {
+  /** `history`: a history navigation, which also ends without a load event (same document, back/forward cache). */
+  private waitForLoad(timeoutMs: number, history = false): { promise: Promise<void>; cancel: () => void } {
     let cancel = () => {};
     const promise = new Promise<void>((resolve, reject) => {
-      const done = () => {
+      const stop = () => {
         clearTimeout(timer);
         this.loadListeners.delete(done);
+        this.historyListeners.delete(done);
+      };
+      const done = () => {
+        stop();
         resolve();
       };
       const timer = setTimeout(() => {
-        this.loadListeners.delete(done);
+        stop();
         reject(new Error(`Page did not finish loading within ${timeoutMs} ms`));
       }, timeoutMs);
-      cancel = () => {
-        clearTimeout(timer);
-        this.loadListeners.delete(done);
-        resolve();
-      };
+      cancel = done;
       this.loadListeners.add(done);
+      if (history) this.historyListeners.add(done);
     });
     return { promise, cancel };
   }

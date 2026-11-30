@@ -9,7 +9,7 @@
  * as JSON strings, so no guest object ever reaches the host.
  */
 import { MAX_LOG_ENTRIES, MAX_LOG_TEXT, serializeHostError, wrapUserCode } from "./common.js";
-import { getQuickJS, type QuickJSContext, type QuickJSDeferredPromise, type QuickJSWASMModule } from "quickjs-emscripten";
+import { newQuickJSWASMModule, newVariant, RELEASE_SYNC, type QuickJSContext, type QuickJSDeferredPromise, type QuickJSWASMModule } from "quickjs-emscripten";
 
 export interface SandboxLimits {
   /** Wall-clock budget for the whole script, including time spent waiting on the host. */
@@ -21,17 +21,59 @@ export interface SandboxLimits {
 }
 
 /**
- * The QuickJS build to run scripts in. Defaults to quickjs-emscripten's own (`getQuickJS()`), which
- * loads `emscripten-module.wasm` from next to its JavaScript. Pass another one where that file
- * cannot be found, e.g. a bundle that does not copy it, or a Chrome extension: build it with
- * `newQuickJSWASMModule()` from a variant such as `@jitl/quickjs-singlefile-browser-release-sync`
- * (the wasm inlined), or with `newVariant(RELEASE_SYNC, { wasmLocation })`. It must be a sync
- * variant, not asyncify.
+ * A QuickJS build to run scripts in instead of the built-in one. It must be a sync variant, not
+ * asyncify. A function is called for every script.
+ *
+ * Prefer `wasmLocation` where it is enough: the memory limit is only a hard limit for the built-in
+ * build. QuickJS's own limit (`setMemoryLimit`) refuses a single allocation larger than the limit,
+ * but in the WebAssembly build it does not add up many small ones, so a script could fill all the
+ * WebAssembly memory of the module you pass, which every script run on it shares.
  */
 export type QuickJSSource = QuickJSWASMModule | Promise<QuickJSWASMModule> | (() => Promise<QuickJSWASMModule>);
 
 export interface SandboxOptions extends SandboxLimits {
+  /**
+   * Where to load the built-in QuickJS build's `emscripten-module.wasm` from, for bundles that do
+   * not keep it next to quickjs-emscripten's JavaScript, e.g. `chrome.runtime.getURL("quickjs.wasm")`
+   * in a Chrome extension. Copy `@jitl/quickjs-wasmfile-release-sync/wasm` there.
+   */
+  wasmLocation?: string;
+  /** Run scripts on this QuickJS build instead of the built-in one. See `QuickJSSource`: the memory limit is then best-effort. */
   quickjs?: QuickJSSource;
+}
+
+const WASM_PAGE = 64 * 1024;
+/** The WebAssembly memory the QuickJS build needs before any script runs (its declared minimum, 16 MiB). */
+const BASE_PAGES = 256;
+
+/**
+ * A fresh instance of the built-in QuickJS build, whose WebAssembly memory cannot grow past the base
+ * the build needs plus `memoryLimitBytes`. That makes the memory limit a hard one: an allocation
+ * beyond it fails inside QuickJS as "out of memory", however the script allocates. Loading one per
+ * script takes a few milliseconds, and keeps scripts from sharing any memory.
+ */
+function cappedQuickJS(memoryLimitBytes: number, wasmLocation?: string): Promise<QuickJSWASMModule> {
+  const wasmMemory = new WebAssembly.Memory({ initial: BASE_PAGES, maximum: BASE_PAGES + Math.ceil(memoryLimitBytes / WASM_PAGE) });
+  const wasmModule = wasmLocation ? compiledWasm(wasmLocation) : undefined;
+  return newQuickJSWASMModule(newVariant(RELEASE_SYNC, { wasmMemory, ...(wasmModule ? { wasmModule } : wasmLocation ? { wasmLocation } : {}) }));
+}
+
+const compiled = new Map<string, Promise<WebAssembly.Module>>();
+
+/** The wasm at `url`, fetched and compiled once, so each script only instantiates it. Undefined where fetch cannot load it. */
+function compiledWasm(url: string): Promise<WebAssembly.Module> | undefined {
+  if (typeof fetch !== "function" || !/^(https?|chrome-extension|moz-extension|blob):/.test(url)) return undefined;
+  let module = compiled.get(url);
+  if (!module) {
+    module = WebAssembly.compileStreaming(fetch(url)).catch(async () =>
+      // compileStreaming needs the application/wasm content type; fall back to compiling the bytes.
+      WebAssembly.compile(await (await fetch(url)).arrayBuffer()),
+    );
+    // A failed fetch is not cached, so the next script tries again.
+    module.catch(() => compiled.delete(url));
+    compiled.set(url, module);
+  }
+  return module;
 }
 
 export interface LogEntry {
@@ -81,16 +123,18 @@ ${extra}
 
 export async function runInSandbox(code: string, host: HostHandler, extraPrelude = "", limits: SandboxOptions = {}): Promise<SandboxResult> {
   const source = limits.quickjs;
+  const memoryLimitBytes = limits.memoryLimitBytes ?? 64 * 1024 * 1024;
   let QuickJS: QuickJSWASMModule;
   try {
-    QuickJS = await (typeof source === "function" ? source() : (source ?? getQuickJS()));
+    QuickJS = await (typeof source === "function" ? source() : (source ?? cappedQuickJS(memoryLimitBytes, limits.wasmLocation)));
   } catch (err) {
     // Reported like any other failure, so CodeMode.execute() resolves with it.
     const e = err instanceof Error ? err : new Error(String(err));
     return { ok: false, error: { name: e.name, message: `QuickJS could not be loaded: ${e.message}` }, logs: [] };
   }
   const runtime = QuickJS.newRuntime();
-  runtime.setMemoryLimit(limits.memoryLimitBytes ?? 64 * 1024 * 1024);
+  // Still set: it refuses single allocations over the limit early, with a clean "out of memory".
+  runtime.setMemoryLimit(memoryLimitBytes);
   runtime.setMaxStackSize(limits.maxStackBytes ?? 1024 * 1024);
   const timeoutMs = limits.timeoutMs ?? 60_000;
   const cpuSliceMs = limits.cpuSliceMs ?? 5_000;

@@ -98,6 +98,15 @@ for (const kind of kinds) {
   });
 }
 
+test("QuickJS's memory limit holds in the extension, where its wasm is loaded from the extension", async ({ extension }) => {
+  const page = await hostPage(extension);
+  // About 160 MB in 80 KB pieces against the default 64 MiB limit.
+  const r = await run(page, "quickjs", "const a = []; for (let i = 0; i < 2000; i++) a.push(new Float64Array(1e4)); return a.length;", 10_000);
+  expect(r).toMatchObject({ ok: false, error: { message: "out of memory" } });
+  expect(await run(page, "quickjs", "return 6 * 7")).toMatchObject({ ok: true, value: 42 });
+  await page.close();
+});
+
 test("a sandbox page that never answers fails the script and leaves no frame behind", async ({ extension, baseURL }) => {
   const page = await hostPage(extension);
   const tab = await openTab(extension, `${baseURL}/`);

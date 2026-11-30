@@ -95,6 +95,46 @@ test("navigate() waits for the load event and reports failures", async () => {
   await expect(r.navigate("http://shop/slow", 30)).rejects.toThrow("did not finish loading within 30 ms");
 });
 
+test("back() ends on a same-document entry or a back/forward cache restore, and fails when nothing loads", async () => {
+  // No wait for a restored page's first tool: this test times the load wait alone.
+  const { s, r } = await setup({ firstToolWaitMs: 0 });
+  s.history = {
+    currentIndex: 1,
+    entries: [
+      { id: 7, url: "http://shop/" },
+      { id: 8, url: "http://shop/#b" },
+    ],
+  };
+  // Same document: only navigatedWithinDocument.
+  s.commands["Page.navigateToHistoryEntry"] = () => {
+    setTimeout(() => s.emit("Page.navigatedWithinDocument", { frameId: "main", url: "http://shop/" }), 5);
+    return {};
+  };
+  let started = Date.now();
+  expect(await r.back(2000)).toBe(true);
+  expect(Date.now() - started).toBeLessThan(1000);
+  // Restored from the back/forward cache: frameNavigated, no load event.
+  s.commands["Page.navigateToHistoryEntry"] = () => {
+    setTimeout(() => s.emit("Page.frameNavigated", { frame: { id: "main", url: "http://shop/" }, type: "BackForwardCacheRestore" }), 5);
+    return {};
+  };
+  started = Date.now();
+  expect(await r.back(2000)).toBe(true);
+  expect(Date.now() - started).toBeLessThan(1000);
+  // Nothing ends the navigation: back() fails instead of claiming it went back.
+  s.commands["Page.navigateToHistoryEntry"] = () => ({});
+  await expect(r.back(100)).rejects.toThrow("did not finish loading within 100 ms");
+});
+
+test("waitForTool returns nothing for an already-aborted signal", async () => {
+  const { r } = await setup();
+  const controller = new AbortController();
+  controller.abort();
+  const started = Date.now();
+  expect(await r.waitForTool("missing", 5000, controller.signal)).toBeUndefined();
+  expect(Date.now() - started).toBeLessThan(100);
+});
+
 test("back() and reload()", async () => {
   const { s, r } = await setup();
   expect(await r.back()).toBe(false);

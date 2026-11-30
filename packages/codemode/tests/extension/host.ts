@@ -3,14 +3,14 @@
  * document, with either executor. sandbox-frame.spec.ts calls the functions on `self` through
  * page.evaluate().
  */
-import { newQuickJSWASMModule, newVariant, RELEASE_SYNC } from "quickjs-emscripten";
 import { chromeTabSource, CodeMode, QuickJSExecutor, SandboxedFrameExecutor, type CodeModeOptions, type DetailedExecutor } from "../../src/index.js";
 
 declare const chrome: any;
 
 type Kind = "quickjs" | "frame";
 
-const quickjs = newQuickJSWASMModule(newVariant(RELEASE_SYNC, { wasmLocation: chrome.runtime.getURL("quickjs.wasm") }));
+// Load QuickJS's wasm from the extension's own files; a fetch from its own origin needs no permission.
+const wasmLocation = chrome.runtime.getURL("quickjs.wasm");
 
 const executors = new Map<string, DetailedExecutor>();
 
@@ -21,7 +21,7 @@ function executor(kind: Kind, timeoutMs = 10_000): DetailedExecutor {
     executors.set(
       key,
       kind === "quickjs"
-        ? new QuickJSExecutor({ quickjs, timeoutMs, cpuSliceMs: timeoutMs })
+        ? new QuickJSExecutor({ wasmLocation, timeoutMs, cpuSliceMs: timeoutMs })
         : new SandboxedFrameExecutor({ src: chrome.runtime.getURL("sandbox.html"), timeoutMs }),
     );
   return executors.get(key)!;

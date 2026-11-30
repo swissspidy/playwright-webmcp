@@ -171,21 +171,22 @@ Any object with CDP's `send(method, params)` and `on(event, handler)` works too,
 
 `CodeMode.create()` options:
 
-| Option             | Default | Meaning                                                                                                                                                                                |
-| ------------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `toolWaitMs`       | 5000    | How long a call waits for its tool to be registered.                                                                                                                                   |
-| `toolTimeoutMs`    | 30000   | How long one tool call may run before it is canceled through the browser.                                                                                                              |
-| `timeoutMs`        | 60000   | Wall-clock budget per script, including time spent waiting on tools.                                                                                                                   |
-| `cpuSliceMs`       | 5000    | Longest stretch of computation without awaiting.                                                                                                                                       |
-| `memoryLimitBytes` | 64 MiB  | QuickJS heap limit.                                                                                                                                                                    |
-| `maxCalls`         | 100     | Tool calls per script.                                                                                                                                                                 |
-| `onToolCall`       | allow   | Return `true` to allow a call, or `false`/a reason string to deny it. Gets the tool's annotations. Best-effort without registration ids (see Limits).                                  |
-| `canNavigate`      | any web | Narrows the URLs `browser.goto()` may request (redirects and tool-triggered navigations are not checked). Only http(s) URLs are ever allowed.                                          |
-| `firstToolWaitMs`  | 2000    | After a navigation, how long to wait for a page without tools to register its first one before reporting its tools, so pages that hydrate show up in `browser.tools()` and in results. |
-| `unwrapResults`    | true    | Unwrap `structuredContent`, or JSON in `{ content: [{ type: "text" }] }`.                                                                                                              |
-| `knownPages`       | none    | Pages seen in an earlier session, as `codeMode.knownPages()` returned them.                                                                                                            |
-| `maxKnownPages`    | 20      | How many other known pages `declarations()` lists, most recently seen first.                                                                                                           |
-| `quickjs`          | bundled | The QuickJS build to run scripts in: a `QuickJSWASMModule`, a promise of one, or a function returning one. See [In a Chrome extension](#in-a-chrome-extension).                        |
+| Option             | Default | Meaning                                                                                                                                                                                                                            |
+| ------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `toolWaitMs`       | 5000    | How long a call waits for its tool to be registered.                                                                                                                                                                               |
+| `toolTimeoutMs`    | 30000   | How long one tool call may run before it is canceled through the browser.                                                                                                                                                          |
+| `timeoutMs`        | 60000   | Wall-clock budget per script, including time spent waiting on tools.                                                                                                                                                               |
+| `cpuSliceMs`       | 5000    | Longest stretch of computation without awaiting.                                                                                                                                                                                   |
+| `memoryLimitBytes` | 64 MiB  | Memory a script may use. A hard limit: each script runs in its own QuickJS instance, whose WebAssembly memory cannot grow past it.                                                                                                 |
+| `maxCalls`         | 100     | Tool calls per script.                                                                                                                                                                                                             |
+| `onToolCall`       | allow   | Return `true` to allow a call, or `false`/a reason string to deny it. Gets the tool's annotations. Best-effort without registration ids (see Limits).                                                                              |
+| `canNavigate`      | any web | Narrows the URLs `browser.goto()` may request (redirects and tool-triggered navigations are not checked). Only http(s) URLs are ever allowed.                                                                                      |
+| `firstToolWaitMs`  | 2000    | After a navigation, how long to wait for a page without tools to register its first one before reporting its tools, so pages that hydrate show up in `browser.tools()` and in results.                                             |
+| `unwrapResults`    | true    | Unwrap `structuredContent`, or JSON in `{ content: [{ type: "text" }] }`.                                                                                                                                                          |
+| `knownPages`       | none    | Pages seen in an earlier session, as `codeMode.knownPages()` returned them.                                                                                                                                                        |
+| `maxKnownPages`    | 20      | How many other known pages `declarations()` lists, most recently seen first.                                                                                                                                                       |
+| `wasmLocation`     | bundled | Where to load QuickJS's `emscripten-module.wasm` from, for bundles that do not keep it next to quickjs-emscripten. See [In a Chrome extension](#in-a-chrome-extension).                                                            |
+| `quickjs`          | none    | Run scripts on your own QuickJS build: a `QuickJSWASMModule`, a promise of one, or a function returning one. The memory limit is then best-effort: QuickJS's own limit does not add up small allocations in its WebAssembly build. |
 
 Code mode remembers every page it sees: its tools, including ones that appear only after another has been used, and the calls that led there. `declarations()` lists the other pages under `KnownPages`, so a script can navigate and call the next page's tools in one go instead of ending to look at them first. Persist `codeMode.knownPages()` and pass it back as `knownPages` to carry that into later sessions.
 
@@ -203,17 +204,14 @@ The package has no Node dependencies outside the CLI, so it bundles for the brow
 Both need the same QuickJS setup:
 
 ```ts
-import { newQuickJSWASMModule, newVariant, RELEASE_SYNC } from "quickjs-emscripten";
 import { chromeDebuggerSession, chromeTabSource, CodeMode } from "@swissspidy/webmcp-codemode";
 
 // Load QuickJS's wasm from the extension's own files (copied there by the build).
-const quickjs = newQuickJSWASMModule(
-  newVariant(RELEASE_SYNC, { wasmLocation: chrome.runtime.getURL("quickjs.wasm") }),
-);
+const wasmLocation = chrome.runtime.getURL("quickjs.wasm");
 
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 const source = chromeTabSource(tab.id!);
-const codeMode = await CodeMode.create(source, { quickjs });
+const codeMode = await CodeMode.create(source, { wasmLocation });
 const result = await codeMode.execute(modelWrittenCode);
 // Later: source.dispose();
 ```
@@ -222,7 +220,7 @@ With the debugger instead:
 
 ```ts
 const session = await chromeDebuggerSession(tab.id!);
-const codeMode = await CodeMode.create(session, { quickjs });
+const codeMode = await CodeMode.create(session, { wasmLocation });
 // Later: await session.detach();
 ```
 
@@ -239,7 +237,7 @@ The manifest needs `'wasm-unsafe-eval'`, plus the permissions of the transport y
 ```
 
 - **`'wasm-unsafe-eval'`**: QuickJS is WebAssembly, which the default extension policy does not allow.
-- **`quickjs`**: by default, quickjs-emscripten loads `emscripten-module.wasm` from next to its JavaScript. Bundlers that do not copy that file (esbuild, for example) need the `quickjs` option. Either copy `@jitl/quickjs-wasmfile-release-sync/wasm` into the extension and point `newVariant` at it, as above, or use `@jitl/quickjs-singlefile-browser-release-sync`, which has the wasm inlined. Vite copies the file itself.
+- **`wasmLocation`**: by default, quickjs-emscripten loads `emscripten-module.wasm` from next to its JavaScript. Bundlers that do not copy that file (esbuild, for example) need `wasmLocation`: copy `@jitl/quickjs-wasmfile-release-sync/wasm` into the extension and point `wasmLocation` at it, as above. Vite copies the file itself.
 
 `chromeTabSource` needs no content script in the manifest. It injects a small agent ([`src/tab-agent.ts`](src/tab-agent.ts)) into every document the tab loads, in the extension's isolated world, so it works alongside the extension's own content scripts. It follows navigations with `chrome.webNavigation`, and a call whose document unloads before answering resolves as navigated, as with CDP. Each listing names the exact tool registrations: a call to a tool re-registered in the meantime is refused by `executeTool()` before it runs, and is retried against the new registration, which `onToolCall` is asked about again. Only the main frame's own tools are listed. Closing the tab, or calling `source.dispose()`, fails calls still waiting for an answer.
 
@@ -341,12 +339,12 @@ Medians of 5 runs with one executor of each kind, in Chrome 158 on a Linux conta
 
 | Script                    | QuickJS | Sandboxed frame |
 | ------------------------- | ------- | --------------- |
-| A trivial script          | 4 ms    | 8 ms            |
-| Sum of primes below 300k  | 530 ms  | 35 ms           |
-| Sort and group 50k rows   | 92 ms   | 31 ms           |
-| 200 sequential host calls | 10 ms   | 26 ms           |
+| A trivial script          | 3 ms    | 7 ms            |
+| Sum of primes below 300k  | 540 ms  | 34 ms           |
+| Sort and group 50k rows   | 83 ms   | 26 ms           |
+| 200 sequential host calls | 13 ms   | 23 ms           |
 
-The frame costs about 5 ms more per script (a new worker, and the messages through the frame) and about 0.08 ms more per tool call; its iframe loads once, on the first script. Reuse one executor. It pays off for scripts that compute a lot. QuickJS remains the default: it runs anywhere, including the extension's service worker, and it limits memory.
+The frame costs about 4 ms more per script (a new worker, and the messages through the frame) and about 0.05 ms more per tool call; its iframe loads once, on the first script. Reuse one executor. QuickJS also starts a fresh instance per script, so that its memory limit holds; with `wasmLocation`, the wasm is compiled once. It pays off for scripts that compute a lot. QuickJS remains the default: it runs anywhere, including the extension's service worker, and it limits memory.
 
 ## How navigation is handled
 

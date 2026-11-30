@@ -122,9 +122,34 @@ test.describe("sandbox", () => {
     expect(await runInSandbox("const a = {}; a.a = a; return a;", noHost)).toMatchObject({ ok: false, error: { name: "TypeError" } });
   });
 
-  test("enforces the memory limit", async () => {
-    const r = await runInSandbox("const a = []; for (;;) a.push(new Array(1e4).fill(1));", noHost, "", { memoryLimitBytes: 2 * 1024 * 1024 });
-    expect(r).toMatchObject({ ok: false, error: { message: "out of memory" } });
+  test("enforces the memory limit, however the script allocates", async () => {
+    // Each script keeps far more than 2 MB in pieces far smaller than 2 MB: QuickJS's own limit alone
+    // lets these through, so this checks the WebAssembly memory cap.
+    const scripts = [
+      "const a = []; for (let i = 0; i < 2000; i++) a.push(new Float64Array(1e4)); return a.length;",
+      "const a = []; for (let i = 0; i < 2000; i++) a.push(new Array(1e4).fill(1)); return a.length;",
+      "const a = []; for (let i = 0; i < 2000; i++) a.push('x'.repeat(8e4) + i); return a.length;",
+      "const a = []; for (;;) a.push(new Array(1e4).fill(1));",
+    ];
+    for (const code of scripts) {
+      const started = Date.now();
+      const r = await runInSandbox(code, noHost, "", { memoryLimitBytes: 2 * 1024 * 1024 });
+      expect(r, code).toMatchObject({ ok: false, error: { message: "out of memory" } });
+      // Stopped by the limit, not by running into the CPU-slice limit.
+      expect(Date.now() - started, code).toBeLessThan(3000);
+    }
+    // A script that runs out of memory leaves nothing behind for the next one.
+    expect(await runInSandbox("return [1, 2, 3].map((x) => x * 2);", noHost, "", { memoryLimitBytes: 2 * 1024 * 1024 })).toMatchObject({
+      ok: true,
+      value: [2, 4, 6],
+    });
+  });
+
+  test("a script can allocate up to its memory limit", async () => {
+    const r = await runInSandbox("const a = []; for (let i = 0; i < 100; i++) a.push(new Float64Array(1e4)); return a.length;", noHost, "", {
+      memoryLimitBytes: 16 * 1024 * 1024,
+    });
+    expect(r).toMatchObject({ ok: true, value: 100 });
   });
 
   test("unwrapResult parses MCP-style text content and structuredContent", () => {

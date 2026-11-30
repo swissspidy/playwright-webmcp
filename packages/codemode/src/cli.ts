@@ -6,6 +6,7 @@
  *   webmcp-codemode --url https://example.com          launch Chromium and open a page
  *   webmcp-codemode --cdp http://localhost:9222        attach to a running Chrome
  */
+import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { CodeMode } from "./codemode.js";
 import { createMcpServer } from "./mcp.js";
@@ -63,6 +64,8 @@ const codeMode = await CodeMode.create(page, {
 });
 log(`ready on ${page.url()} with ${codeMode.registry.list().length} tools`);
 
-await createMcpServer(codeMode);
+// Reported to MCP clients as serverInfo.version. dist/cli.js sits one level below package.json.
+const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+await createMcpServer(codeMode, { version });
 // For --cdp this only disconnects; the browser keeps running.
 await browser.close();

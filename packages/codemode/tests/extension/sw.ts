@@ -3,13 +3,12 @@
  * driving a tab through chrome.debugger or through content scripts. The test calls the functions on `self` through
  * Playwright's serviceWorker.evaluate().
  */
-import { newQuickJSWASMModule, newVariant, RELEASE_SYNC } from "quickjs-emscripten";
 import { chromeDebuggerSession, chromeTabSource, CodeMode, type CodeModeOptions } from "../../src/index.js";
 
 declare const chrome: any;
 
-// The wasm file is copied into the extension; a fetch from the extension's own origin needs no permission.
-const quickjs = newQuickJSWASMModule(newVariant(RELEASE_SYNC, { wasmLocation: chrome.runtime.getURL("quickjs.wasm") }));
+// Load QuickJS's wasm from the extension's own files; a fetch from its own origin needs no permission.
+const wasmLocation = chrome.runtime.getURL("quickjs.wasm");
 
 const sessions = new Map<number, { detach: () => unknown; codeMode: CodeMode }>();
 const approvals: Array<{ name: string; url: string }> = [];
@@ -35,7 +34,7 @@ async function attach(tabId: number, transport: "debugger" | "content", options:
     };
   }
   const codeMode = await CodeMode.create(target, {
-    quickjs,
+    wasmLocation,
     onToolCall: ({ name, url }) => {
       approvals.push({ name, url });
       return true;
