@@ -101,3 +101,19 @@ test("waitForTool returns nothing for an already-aborted signal", async () => {
   source.dispose();
   expect(f.listeners()).toBe(0);
 });
+
+test("back() fails when another navigation interrupts it", async () => {
+  const f = fakeChrome();
+  const source = new ChromeTabSource(1, { chrome: f.chrome, firstToolWaitMs: 0 });
+  await source.start();
+  const back = source.back(5000);
+  await tick();
+  f.nav("onBeforeNavigate", { url: "https://shop.example/prev" });
+  // The page starts another navigation, which aborts the back navigation, and then completes.
+  f.nav("onBeforeNavigate", { url: "https://shop.example/elsewhere" });
+  f.nav("onErrorOccurred", { url: "https://shop.example/prev", error: "net::ERR_ABORTED" });
+  f.nav("onCommitted", { url: "https://shop.example/elsewhere", documentId: "elsewhere" });
+  f.nav("onCompleted", { url: "https://shop.example/elsewhere", documentId: "elsewhere" });
+  await expect(back).rejects.toThrow("Going back failed: net::ERR_ABORTED");
+  source.dispose();
+});

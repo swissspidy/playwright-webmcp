@@ -29,7 +29,10 @@ interface Pending {
 
 /** A main-frame event a load wait may be waiting for. */
 type LoadEvent =
-  { kind: "completed"; url: string; documentId?: string } | { kind: "same-document"; url: string } | { kind: "error"; url: string; error: string };
+  | { kind: "started"; url: string }
+  | { kind: "completed"; url: string; documentId?: string }
+  | { kind: "same-document"; url: string }
+  | { kind: "error"; url: string; error: string };
 
 interface AgentTool {
   id: string;
@@ -113,6 +116,7 @@ export class ChromeTabSource implements ToolSource {
       if (!main(d)) return;
       this.loading = true;
       this.changed();
+      this.loadEvent({ kind: "started", url: d.url });
     });
     listen(c.webNavigation.onCommitted, (d: WebNavigationDetails) => {
       if (main(d)) this.onCommitted(d);
@@ -290,7 +294,6 @@ export class ChromeTabSource implements ToolSource {
   async navigate(url: string, timeoutMs = 30_000): Promise<void> {
     const loaded = this.waitForLoad(timeoutMs, (e, committed) => {
       if (e.kind === "same-document") return sameUrl(e.url, url);
-      if (e.kind === "error") return sameUrl(e.url, url) || !aborted(e);
       return committed;
     });
     try {
@@ -305,7 +308,7 @@ export class ChromeTabSource implements ToolSource {
   }
 
   async back(timeoutMs = 30_000): Promise<boolean> {
-    const loaded = this.waitForLoad(timeoutMs, (e, committed) => e.kind === "same-document" || (e.kind === "error" ? !aborted(e) : committed));
+    const loaded = this.waitForLoad(timeoutMs, (e, committed) => e.kind === "same-document" || committed);
     try {
       await this.chrome.tabs.goBack(this.tabId);
     } catch {
@@ -320,7 +323,7 @@ export class ChromeTabSource implements ToolSource {
   }
 
   async reload(timeoutMs = 30_000): Promise<void> {
-    const loaded = this.waitForLoad(timeoutMs, (e, committed) => (e.kind === "error" ? !aborted(e) : e.kind === "completed" && committed));
+    const loaded = this.waitForLoad(timeoutMs, (e, committed) => committed);
     try {
       await this.chrome.tabs.reload(this.tabId);
     } catch (err) {
@@ -334,25 +337,43 @@ export class ChromeTabSource implements ToolSource {
 
   /**
    * Waits for the main-frame event that ends the navigation the caller is about to start, and
-   * resolves with its error text if it failed. `accept` sees each event, and whether a document has
-   * been committed since the wait began and that event is its completion: a completion that still
-   * belongs to the previous document (Chrome can deliver it after the new navigation started) does
-   * not end the wait. Rejects after `timeoutMs`.
+   * resolves with its error text if it failed. Rejects after `timeoutMs`.
+   *
+   * The first navigation that starts after the wait began is the caller's. Its failure ends the
+   * wait, including an abort (another navigation interrupted it); the abort of a load that was
+   * already running (the one the caller's navigation interrupted) does not. `accept` decides which
+   * completions end it: it sees each completion or same-document change, and whether a document has
+   * been committed since the wait began and the event is that document's completion. A completion
+   * that still belongs to the previous document (Chrome can deliver it after the new navigation
+   * started) is not.
    */
   private waitForLoad(
     timeoutMs: number,
     accept: (event: LoadEvent, committed: boolean) => boolean,
   ): { promise: Promise<string | undefined>; cancel: () => void } {
     const startGeneration = this.generation;
+    let startedUrl: string | undefined;
     let cancel = () => {};
     const promise = new Promise<string | undefined>((resolve, reject) => {
       const done = (event: LoadEvent) => {
+        if (event.kind === "started") {
+          startedUrl ??= event.url;
+          return;
+        }
+        if (event.kind === "error") {
+          const own = !aborted(event) || (startedUrl !== undefined && sameUrl(event.url, startedUrl));
+          if (!own) return;
+          clearTimeout(timer);
+          this.loadListeners.delete(done);
+          resolve(event.error);
+          return;
+        }
         const committed =
           event.kind === "completed" && this.generation > startGeneration && (!event.documentId || !this.documentId || event.documentId === this.documentId);
         if (!accept(event, committed)) return;
         clearTimeout(timer);
         this.loadListeners.delete(done);
-        resolve(event.kind === "error" ? event.error : undefined);
+        resolve(undefined);
       };
       const timer = setTimeout(() => {
         this.loadListeners.delete(done);
