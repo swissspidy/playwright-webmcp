@@ -3,8 +3,6 @@
  * `webmcp_api` returns the current sandbox declarations, `webmcp_execute`
  * runs a script. Hand-rolled to keep the package free of SDK dependencies.
  */
-import { createInterface } from "node:readline";
-import type { Readable, Writable } from "node:stream";
 import { formatResult, RESULT_LIMIT, type CodeMode } from "./codemode.js";
 import { toolDefinitions as definitionsOf } from "./declarations.js";
 
@@ -55,19 +53,30 @@ export function toolDefinitions(declarations: string) {
   ] as const;
 }
 
+/** The parts of a Node readable stream the server reads from (`process.stdin` by default). */
+export interface McpInput {
+  on(event: "data", listener: (chunk: string | Uint8Array) => void): unknown;
+  on(event: "end" | "close", listener: () => void): unknown;
+}
+
+/** The part of a Node writable stream the server writes to (`process.stdout` by default). */
+export interface McpOutput {
+  write(chunk: string): unknown;
+}
+
 export interface McpServerOptions {
-  input?: Readable;
-  output?: Writable;
+  input?: McpInput;
+  output?: McpOutput;
   /** Reported in serverInfo. */
   version?: string;
 }
 
 /** Serve `codeMode` over stdio (or the given streams). Resolves when the input ends. */
 export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = {}): Promise<void> {
-  const input = options.input ?? process.stdin;
-  const output = options.output ?? process.stdout;
+  // Resolved here rather than imported, so the package loads where there is no `process` (in a browser).
+  const input = options.input ?? (globalThis as any).process.stdin;
+  const output = options.output ?? (globalThis as any).process.stdout;
   const send = (msg: unknown) => output.write(JSON.stringify(msg) + "\n");
-  const rl = createInterface({ input, crlfDelay: Infinity });
   const inflight = new Set<Promise<unknown>>();
   // The API the client last listed. The description of webmcp_execute embeds it, so when a tool is
   // added, removed or redefined the client is told to list the tools again.
@@ -120,7 +129,7 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
     }
   };
 
-  rl.on("line", (line) => {
+  const onLine = (line: string) => {
     if (!line.trim()) return;
     let msg: any;
     try {
@@ -143,12 +152,37 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
       )
       .finally(() => inflight.delete(p));
     inflight.add(p);
+  };
+
+  // Newline-delimited messages, split by hand instead of with node:readline so that this module
+  // (and the package entry point) imports no Node built-ins.
+  const decoder = new TextDecoder();
+  let buffered = "";
+  const flushLines = () => {
+    for (let i = buffered.indexOf("\n"); i >= 0; i = buffered.indexOf("\n")) {
+      const line = buffered.slice(0, i);
+      buffered = buffered.slice(i + 1);
+      onLine(line.endsWith("\r") ? line.slice(0, -1) : line);
+    }
+  };
+  input.on("data", (chunk: string | Uint8Array) => {
+    buffered += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+    flushLines();
   });
 
   return new Promise((resolve) => {
-    rl.on("close", () => {
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      buffered += decoder.decode();
+      flushLines();
+      if (buffered) onLine(buffered.endsWith("\r") ? buffered.slice(0, -1) : buffered);
+      buffered = "";
       offChange();
       void Promise.all(inflight).then(() => resolve());
-    });
+    };
+    input.on("end", close);
+    input.on("close", close);
   });
 }

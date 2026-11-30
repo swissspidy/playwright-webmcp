@@ -8,7 +8,7 @@
  * rather than imported because that package's types pull in
  * `cloudflare:workers`, `ai` and `zod`.
  */
-import { runInSandbox, type SandboxLimits, type SandboxResult } from "./sandbox.js";
+import { runInSandbox, type SandboxOptions, type SandboxResult } from "./sandbox.js";
 
 export interface ExecuteResult {
   result: unknown;
@@ -59,7 +59,7 @@ function providerPrelude(providers: ResolvedProvider[]): string {
   return `(() => {\n${parts.join("\n")}\ndelete globalThis.__rpc;\n})();`;
 }
 
-export interface QuickJSExecutorOptions extends SandboxLimits {}
+export interface QuickJSExecutorOptions extends SandboxOptions {}
 
 /**
  * Runs code in a fresh QuickJS context per execution, with memory, stack, wall-clock and

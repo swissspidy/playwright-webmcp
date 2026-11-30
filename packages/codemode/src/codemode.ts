@@ -1,7 +1,7 @@
 import { declarations, pageKey, toolDefinitions, type KnownPage } from "./declarations.js";
 import { ToolRegistry, type CdpLikeSession, type InvokeOutcome, type ToolInfo } from "./registry.js";
 import { QuickJSExecutor, type Executor, type ResolvedProvider, type ToolFn } from "./executor.js";
-import type { LogEntry, SandboxError, SandboxLimits, SandboxResult } from "./sandbox.js";
+import type { LogEntry, SandboxError, SandboxOptions, SandboxResult } from "./sandbox.js";
 import { sessionFor, type PageLike } from "./session.js";
 
 export interface ToolCallRequest {
@@ -16,7 +16,7 @@ export interface ToolCallRequest {
   signal: AbortSignal;
 }
 
-export interface CodeModeOptions extends SandboxLimits {
+export interface CodeModeOptions extends SandboxOptions {
   /** How long a call waits for its tool to be registered, e.g. right after a navigation. */
   toolWaitMs?: number;
   /** How long one tool call may run. */

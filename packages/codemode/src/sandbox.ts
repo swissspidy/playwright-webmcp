@@ -8,7 +8,7 @@
  * `Promise.all` runs host calls concurrently. Everything crosses the boundary
  * as JSON strings, so no guest object ever reaches the host.
  */
-import { getQuickJS, type QuickJSContext, type QuickJSDeferredPromise } from "quickjs-emscripten";
+import { getQuickJS, type QuickJSContext, type QuickJSDeferredPromise, type QuickJSWASMModule } from "quickjs-emscripten";
 
 export interface SandboxLimits {
   /** Wall-clock budget for the whole script, including time spent waiting on the host. */
@@ -17,6 +17,20 @@ export interface SandboxLimits {
   cpuSliceMs?: number;
   memoryLimitBytes?: number;
   maxStackBytes?: number;
+}
+
+/**
+ * The QuickJS build to run scripts in. Defaults to quickjs-emscripten's own (`getQuickJS()`), which
+ * loads `emscripten-module.wasm` from next to its JavaScript. Pass another one where that file
+ * cannot be found, e.g. a bundle that does not copy it, or a Chrome extension: build it with
+ * `newQuickJSWASMModule()` from a variant such as `@jitl/quickjs-singlefile-browser-release-sync`
+ * (the wasm inlined), or with `newVariant(RELEASE_SYNC, { wasmLocation })`. It must be a sync
+ * variant, not asyncify.
+ */
+export type QuickJSSource = QuickJSWASMModule | Promise<QuickJSWASMModule> | (() => Promise<QuickJSWASMModule>);
+
+export interface SandboxOptions extends SandboxLimits {
+  quickjs?: QuickJSSource;
 }
 
 export interface LogEntry {
@@ -80,8 +94,9 @@ export function wrapUserCode(code: string, isExpression: (source: string) => boo
   return `(async () => {\n${body}\n})()`;
 }
 
-export async function runInSandbox(code: string, host: HostHandler, extraPrelude = "", limits: SandboxLimits = {}): Promise<SandboxResult> {
-  const QuickJS = await getQuickJS();
+export async function runInSandbox(code: string, host: HostHandler, extraPrelude = "", limits: SandboxOptions = {}): Promise<SandboxResult> {
+  const source = limits.quickjs;
+  const QuickJS = await (typeof source === "function" ? source() : (source ?? getQuickJS()));
   const runtime = QuickJS.newRuntime();
   runtime.setMemoryLimit(limits.memoryLimitBytes ?? 64 * 1024 * 1024);
   runtime.setMaxStackSize(limits.maxStackBytes ?? 1024 * 1024);

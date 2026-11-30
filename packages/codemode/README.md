@@ -2,7 +2,7 @@
 
 > Experimental. The API may change between 0.x releases.
 
-Code mode for [WebMCP](https://github.com/webmachinelearning/webmcp). Instead of calling a page's tools one at a time, the model writes one script that calls them, and the script runs in a QuickJS sandbox in Node. The sandbox drives Chromium through Playwright, Puppeteer or any CDP session.
+Code mode for [WebMCP](https://github.com/webmachinelearning/webmcp). Instead of calling a page's tools one at a time, the model writes one script that calls them, and the script runs in a QuickJS sandbox in Node or in a Chrome extension. The sandbox drives Chromium through Playwright, Puppeteer, `chrome.debugger` or any CDP session.
 
 What it adds over calling tools one at a time:
 
@@ -185,8 +185,46 @@ Any object with CDP's `send(method, params)` and `on(event, handler)` works too,
 | `unwrapResults`    | true    | Unwrap `structuredContent`, or JSON in `{ content: [{ type: "text" }] }`.                                                                                                              |
 | `knownPages`       | none    | Pages seen in an earlier session, as `codeMode.knownPages()` returned them.                                                                                                            |
 | `maxKnownPages`    | 20      | How many other known pages `declarations()` lists, most recently seen first.                                                                                                           |
+| `quickjs`          | bundled | The QuickJS build to run scripts in: a `QuickJSWASMModule`, a promise of one, or a function returning one. See [In a Chrome extension](#in-a-chrome-extension).                        |
 
 Code mode remembers every page it sees: its tools, including ones that appear only after another has been used, and the calls that led there. `declarations()` lists the other pages under `KnownPages`, so a script can navigate and call the next page's tools in one go instead of ending to look at them first. Persist `codeMode.knownPages()` and pass it back as `knownPages` to carry that into later sessions.
+
+### In a Chrome extension
+
+The package has no Node dependencies outside the CLI, so it bundles for the browser. In an extension, `chromeDebuggerSession(tabId)` attaches to a tab with `chrome.debugger` and returns a session `CodeMode.create()` accepts. Scripts then run in the extension (a side panel, an extension page or the service worker) and keep working when the tab navigates, including to another site.
+
+```ts
+import { newQuickJSWASMModule, newVariant, RELEASE_SYNC } from "quickjs-emscripten";
+import { chromeDebuggerSession, CodeMode } from "@swissspidy/webmcp-codemode";
+
+// Load QuickJS's wasm from the extension's own files (copied there by the build).
+const quickjs = newQuickJSWASMModule(
+  newVariant(RELEASE_SYNC, { wasmLocation: chrome.runtime.getURL("quickjs.wasm") }),
+);
+
+const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+const session = await chromeDebuggerSession(tab.id!);
+const codeMode = await CodeMode.create(session, { quickjs });
+const result = await codeMode.execute(modelWrittenCode);
+// Later: await session.detach();
+```
+
+The extension needs these entries in its manifest:
+
+```json
+{
+  "permissions": ["debugger"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  }
+}
+```
+
+- **`debugger`** permission: Chrome shows a bar saying that the extension is debugging the browser while the session is attached. If the user dismisses the bar, or the tab closes, the debugger detaches. Calls then fail with `DebuggerDetachedError`, and `session.onDetach(listener)` reports it. A tab that DevTools or another extension is already debugging cannot be attached.
+- **`'wasm-unsafe-eval'`**: QuickJS is WebAssembly, which the default extension policy does not allow.
+- **`quickjs`**: by default, quickjs-emscripten loads `emscripten-module.wasm` from next to its JavaScript. Bundlers that do not copy that file (esbuild, for example) need the `quickjs` option. Either copy `@jitl/quickjs-wasmfile-release-sync/wasm` into the extension and point `newVariant` at it, as above, or use `@jitl/quickjs-singlefile-browser-release-sync`, which has the wasm inlined. Vite copies the file itself.
+
+[`tests/extension.spec.ts`](tests/extension.spec.ts) builds such an extension with esbuild and runs code mode from its service worker.
 
 ### With your own agent
 
@@ -282,7 +320,7 @@ Two things explain the ptc column:
 ## Limits of the prototype
 
 - Approvals are exact only with registration ids (Chrome 159+). An approval covers one registration of a tool. With ids, the browser refuses a call to a registration that has been replaced, and the replacement goes through `onToolCall` again. Without ids (Chrome 158 and earlier), calls are routed by tool name: a replacement registered before the call is sent is approved again, but one registered in the few milliseconds before the browser runs the call runs under the earlier approval.
-- Chromium only, since it uses the CDP WebMCP domain. Cross-origin iframes in separate processes (OOPIFs) are not followed. Only the page the session belongs to is driven: no tabs or popups.
+- Chromium only, since it uses the CDP WebMCP domain. In an extension, that takes the `debugger` permission; tools reached through content scripts and `document.modelContext` are not supported. Cross-origin iframes in separate processes (OOPIFs) are not followed. Only the page the session belongs to is driven: no tabs or popups.
 - If a tool with the same name exists on both the old and the new page, a call made right after a navigation starts can still reach the old document. `toolId` narrows this but does not remove it.
 - Return types appear in the declarations only from Chrome 159, which reports `outputSchema`. Before that, they show `unknown`.
 - Each script runs in a fresh context: variables do not carry over between `execute` calls.

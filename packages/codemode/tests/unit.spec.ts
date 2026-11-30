@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { declarations, pageKey, QuickJSExecutor, runInSandbox, schemaToTs, ToolRegistry, unwrapResult } from "../src/index.js";
+import { newQuickJSWASMModule, RELEASE_SYNC } from "quickjs-emscripten";
 import { wrapUserCode } from "../src/sandbox.js";
 import { FakeSession } from "./fake-session.js";
 
@@ -158,6 +159,19 @@ test.describe("QuickJSExecutor (Cloudflare codemode executor contract)", () => {
     expect(await ex.execute("async () => { while (true) {} }", {})).toMatchObject({ error: expect.stringContaining("without yielding") });
     expect(await ex.execute("async () =>", {})).toMatchObject({ error: expect.any(String) });
     expect(await ex.execute("async () => 1", [{ name: "not valid", fns: {} }])).toMatchObject({ error: expect.stringContaining("not a valid identifier") });
+  });
+
+  test("runs on the QuickJS module it is given", async () => {
+    let loads = 0;
+    const quickjs = () => {
+      loads++;
+      return newQuickJSWASMModule(RELEASE_SYNC);
+    };
+    const executor = new QuickJSExecutor({ quickjs });
+    expect(await executor.execute("return 6 * 7", {})).toEqual({ result: 42, logs: [] });
+    expect(loads).toBe(1);
+    const failing = new QuickJSExecutor({ quickjs: Promise.reject(new Error("no wasm here")) });
+    expect(await failing.execute("return 1", {})).toEqual({ result: undefined, error: "no wasm here", logs: [] });
   });
 
   test("wrapUserCode only calls code as a function when the check says it is one expression", () => {

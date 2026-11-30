@@ -7,7 +7,10 @@ export type { CdpLikeSession, InvokeOutcome, ToolAnnotations, ToolInfo } from ".
 export { QuickJSExecutor, normalizeProviders } from "./executor.js";
 export type { Executor, ExecuteResult as ExecutorResult, QuickJSExecutorOptions, ResolvedProvider, ToolFn } from "./executor.js";
 export { runInSandbox } from "./sandbox.js";
-export type { LogEntry, SandboxError, SandboxLimits, SandboxResult } from "./sandbox.js";
+export type { LogEntry, QuickJSSource, SandboxError, SandboxLimits, SandboxOptions, SandboxResult } from "./sandbox.js";
 export { sessionFor } from "./session.js";
 export type { PageLike } from "./session.js";
 export { createMcpServer, TOOL_DEFINITIONS, toolDefinitions } from "./mcp.js";
+export type { McpInput, McpOutput, McpServerOptions } from "./mcp.js";
+export { chromeDebuggerSession, DebuggerDetachedError } from "./chrome.js";
+export type { ChromeDebuggerApi, ChromeDebuggerSession, ChromeDebuggerSessionOptions } from "./chrome.js";
