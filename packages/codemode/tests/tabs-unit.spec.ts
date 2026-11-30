@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { ChromeTabSource } from "../src/index.js";
+import { ChromeTabSource, CodeMode } from "../src/index.js";
 import { tick } from "./fake-session.js";
 
 /** A scripted stand-in for the parts of `chrome` that ChromeTabSource uses. */
@@ -87,6 +87,9 @@ test("a failed start removes every listener", async () => {
   const source = new ChromeTabSource(1, { chrome: f.chrome });
   await expect(source.start()).rejects.toThrow("No tab with id");
   expect(f.listeners()).toBe(0);
+  // Final: neither a second start nor CodeMode can use the source.
+  await expect(source.start()).rejects.toThrow("has been disposed");
+  await expect(CodeMode.create(source)).rejects.toThrow("has been disposed");
 });
 
 test("waitForTool returns nothing for an already-aborted signal", async () => {

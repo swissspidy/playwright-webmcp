@@ -102,6 +102,8 @@ export class ChromeTabSource implements ToolSource {
   }
 
   async start(): Promise<void> {
+    // A disposed source (closed tab, failed start, dispose()) stays disposed.
+    if (this.disposed) throw new Error(`The source for tab ${this.tabId} has been disposed`);
     if (this.started) return;
     this.started = true;
     const c = this.chrome;
