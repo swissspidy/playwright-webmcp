@@ -118,8 +118,8 @@ test.describe("content scripts only", () => {
     const execute = (code: string) => worker.evaluate((tabId, code) => (self as any).execute(tabId, code), tabId, code);
     const r = await execute(`
       await tools.open_product({ id: 4 });
-      // getTools() orders tools by name, CDP by registration.
-      const late = (await browser.tools()).map((t) => t.name).sort();
+      // By name, where CDP lists tools in registration order.
+      const late = (await browser.tools()).map((t) => t.name);
       const wentBack = await browser.back();
       const onIndex = await browser.url();
       await browser.reload();
@@ -142,13 +142,25 @@ test.describe("content scripts only", () => {
   test("a call cut short by a closing tab fails instead of hanging", async ({ extension, transport, baseURL }) => {
     const { page, tabId } = await openTab(extension, `${baseURL}/`);
     const { worker } = extension;
-    await worker.evaluate((tabId, transport) => (self as any).attach(tabId, transport), tabId, transport);
-    const pending = worker.evaluate(
-      (tabId) => (self as any).execute(tabId, `await browser.sleep(300); return await tools.search_products({ query: "lamp" });`),
-      tabId,
+    // A tool that records that it started, and never answers.
+    await page.evaluate(() =>
+      (document as any).modelContext.registerTool({
+        name: "hold",
+        description: "Starts and never answers.",
+        execute: () => {
+          (window as any).held = true;
+          return new Promise(() => {});
+        },
+      }),
     );
+    await worker.evaluate((tabId, transport) => (self as any).attach(tabId, transport), tabId, transport);
+    const pending = worker.evaluate((tabId) => (self as any).execute(tabId, `return await tools.hold();`), tabId);
+    // Close the tab only once the call is in flight in the page.
+    await page.waitForFunction(() => (window as any).held === true);
     await page.close();
     const r = await pending;
     expect(r.ok).toBe(false);
+    expect(r.error.message).toMatch(/is gone/);
+    expect(r.calls).toEqual([expect.objectContaining({ name: "hold", outcome: "error", invoked: true })]);
   });
 });

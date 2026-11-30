@@ -17,15 +17,22 @@ const approvals: Array<{ name: string; url: string }> = [];
 /** `debugger`: CDP through chrome.debugger. `content`: content scripts, without the debugger permission. */
 async function attach(tabId: number, transport: "debugger" | "content", options: CodeModeOptions = {}) {
   let target, detach: () => unknown;
+  let detached = false;
   if (transport === "debugger") {
     const session = await chromeDebuggerSession(tabId);
-    session.onDetach(() => sessions.delete(tabId));
+    session.onDetach(() => {
+      detached = true;
+      sessions.delete(tabId);
+    });
     target = session;
     detach = () => session.detach();
   } else {
     const source = chromeTabSource(tabId);
     target = source;
-    detach = () => source.dispose();
+    detach = () => {
+      sessions.delete(tabId);
+      source.dispose();
+    };
   }
   const codeMode = await CodeMode.create(target, {
     quickjs,
@@ -35,6 +42,7 @@ async function attach(tabId: number, transport: "debugger" | "content", options:
     },
     ...options,
   });
+  if (detached) throw new Error("The debugger detached while attaching to the tab");
   sessions.set(tabId, { detach, codeMode });
   return codeMode.registry.list().map((t) => t.name);
 }

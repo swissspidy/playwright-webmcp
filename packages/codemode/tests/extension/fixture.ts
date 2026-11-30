@@ -26,49 +26,54 @@ export type Extension = { browser: Browser; worker: WebWorker; id: string };
 /** Builds and launches the extension for a transport. */
 async function launch(transport: Transport): Promise<Extension & { close: () => Promise<void> }> {
   const dir = mkdtempSync(join(tmpdir(), "codemode-extension-"));
-  await build({
-    entryPoints: ["sw.ts", "host.ts", "sandbox.ts"].map((f) => fileURLToPath(new URL(f, import.meta.url))),
-    bundle: true,
-    format: "esm",
-    platform: "browser",
-    outdir: dir,
-    logLevel: "warning",
-  });
-  writeFileSync(join(dir, "host.html"), `<!doctype html><title>host</title><script type="module" src="host.js"></script>`);
-  writeFileSync(join(dir, "sandbox.html"), `<!doctype html><title>sandbox</title><script type="module" src="sandbox.js"></script>`);
-  const quickjs = createRequire(createRequire(import.meta.url).resolve("quickjs-emscripten"));
-  copyFileSync(quickjs.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"), join(dir, "quickjs.wasm"));
-  writeFileSync(
-    join(dir, "manifest.json"),
-    JSON.stringify({
-      manifest_version: 3,
-      name: "codemode test",
-      version: "1",
-      ...(transport === "debugger"
-        ? { permissions: ["debugger", "tabs"] }
-        : { permissions: ["scripting", "webNavigation", "tabs"], host_permissions: ["http://localhost/*", "http://127.0.0.1/*"] }),
-      background: { service_worker: "sw.js", type: "module" },
-      // QuickJS is WebAssembly, which the default MV3 policy does not allow.
-      sandbox: { pages: ["sandbox.html"] },
-      content_security_policy: {
-        extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
-        // Model code may be evaluated here, in blob: workers; nothing here may reach the network.
-        sandbox: "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-eval'; worker-src blob:; connect-src 'none'",
-      },
-    }),
-  );
-  const browser = await puppeteer.launch({
-    executablePath: process.env.PW_CHROMIUM ?? chromium.executablePath(),
-    headless: true,
-    pipe: true,
-    enableExtensions: true,
-    args: ["--enable-features=WebMCP", "--no-sandbox"],
-  });
+  let browser: Browser | undefined;
+  // Every step after the directory exists cleans up after itself, launch failures included.
   const close = async () => {
-    await browser.close();
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      await browser?.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   };
   try {
+    await build({
+      entryPoints: ["sw.ts", "host.ts", "sandbox.ts"].map((f) => fileURLToPath(new URL(f, import.meta.url))),
+      bundle: true,
+      format: "esm",
+      platform: "browser",
+      outdir: dir,
+      logLevel: "warning",
+    });
+    writeFileSync(join(dir, "host.html"), `<!doctype html><title>host</title><script type="module" src="host.js"></script>`);
+    writeFileSync(join(dir, "sandbox.html"), `<!doctype html><title>sandbox</title><script type="module" src="sandbox.js"></script>`);
+    const quickjs = createRequire(createRequire(import.meta.url).resolve("quickjs-emscripten"));
+    copyFileSync(quickjs.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"), join(dir, "quickjs.wasm"));
+    writeFileSync(
+      join(dir, "manifest.json"),
+      JSON.stringify({
+        manifest_version: 3,
+        name: "codemode test",
+        version: "1",
+        ...(transport === "debugger"
+          ? { permissions: ["debugger", "tabs"] }
+          : { permissions: ["scripting", "webNavigation", "tabs"], host_permissions: ["http://localhost/*", "http://127.0.0.1/*"] }),
+        background: { service_worker: "sw.js", type: "module" },
+        // QuickJS is WebAssembly, which the default MV3 policy does not allow.
+        sandbox: { pages: ["sandbox.html"] },
+        content_security_policy: {
+          extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+          // Model code may be evaluated here, in blob: workers; nothing here may reach the network.
+          sandbox: "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-eval'; worker-src blob:; connect-src 'none'",
+        },
+      }),
+    );
+    browser = await puppeteer.launch({
+      executablePath: process.env.PW_CHROMIUM ?? chromium.executablePath(),
+      headless: true,
+      pipe: true,
+      enableExtensions: true,
+      args: ["--enable-features=WebMCP", "--no-sandbox"],
+    });
     const id = await browser.installExtension(dir);
     const target = await browser.waitForTarget((t) => t.type() === "service_worker" && t.url().startsWith(`chrome-extension://${id}/`), {
       timeout: 10_000,
