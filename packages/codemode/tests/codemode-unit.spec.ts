@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { CodeMode, formatResult, sessionFor, type CodeModeOptions } from "../src/index.js";
+import { CodeMode, formatResult, isToolSource, sessionFor, ToolRegistry, type CodeModeOptions, type ToolInfo, type ToolSource } from "../src/index.js";
 import { FakeSession, tick } from "./fake-session.js";
 
 async function setup(options: CodeModeOptions = {}) {
@@ -333,4 +333,35 @@ test("a call the browser refuses as stale, with no registration left to retry, d
   const r = await cm.execute(`try { await tools.t(); } catch (e) { return e.name; }`);
   expect(r.calls[0].invoked).toBeUndefined();
   expect(r.calls[0].dispatch).toBeUndefined();
+});
+
+test("CodeMode runs on any ToolSource, not only CDP", async () => {
+  let url = "https://app.example/";
+  const tools: ToolInfo[] = [
+    { name: "double", description: "Doubles n", inputSchema: { type: "object", properties: { n: { type: "number" } } }, frameId: "doc" },
+  ];
+  const started: string[] = [];
+  const source: ToolSource = {
+    start: async () => void started.push("start"),
+    url: () => url,
+    list: () => tools,
+    get: (name) => tools.find((t) => t.name === name),
+    onChange: () => () => {},
+    waitForTool: async (name) => tools.find((t) => t.name === name),
+    settle: async () => {},
+    invoke: async (_tool, input) => ({ status: "completed", output: JSON.stringify({ n: (input.n as number) * 2 }) }),
+    navigate: async (to) => void (url = to),
+    back: async () => false,
+    reload: async () => {},
+  };
+  expect(isToolSource(source)).toBe(true);
+  expect(isToolSource(new ToolRegistry(new FakeSession()))).toBe(true);
+  expect(isToolSource(new FakeSession())).toBe(false);
+  const cm = await CodeMode.create(source);
+  expect(started).toEqual(["start"]);
+  expect(cm.registry).toBe(source);
+  const r = await cm.execute(`const { n } = await tools.double({ n: 21 }); await browser.goto("/next"); return { n, url: await browser.url() };`);
+  expect(r.error).toBeUndefined();
+  expect(r.result).toEqual({ n: 42, url: "https://app.example/next" });
+  expect(cm.declarations()).toContain("double(args?: {");
 });

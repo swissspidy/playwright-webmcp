@@ -191,11 +191,20 @@ Code mode remembers every page it sees: its tools, including ones that appear on
 
 ### In a Chrome extension
 
-The package has no Node dependencies outside the CLI, so it bundles for the browser. In an extension, `chromeDebuggerSession(tabId)` attaches to a tab with `chrome.debugger` and returns a session `CodeMode.create()` accepts. Scripts then run in the extension (a side panel, an extension page or the service worker) and keep working when the tab navigates, including to another site.
+The package has no Node dependencies outside the CLI, so it bundles for the browser. Scripts run in the extension (a side panel, an extension page or the service worker) and keep working when the tab navigates, including to another site. There are two ways to reach a tab's tools:
+
+|                       | `chromeTabSource(tabId)`                                     | `chromeDebuggerSession(tabId)`                 |
+| --------------------- | ------------------------------------------------------------ | ---------------------------------------------- |
+| Reaches tools through | `document.modelContext` in a content script it injects       | the CDP `WebMCP` domain over `chrome.debugger` |
+| Permissions           | `scripting`, `webNavigation`, host permissions for the pages | `debugger`                                     |
+| Debugging bar         | none                                                         | shown while attached                           |
+| Tool order            | by name (as `getTools()` returns them)                       | registration order                             |
+
+Both need the same QuickJS setup:
 
 ```ts
 import { newQuickJSWASMModule, newVariant, RELEASE_SYNC } from "quickjs-emscripten";
-import { chromeDebuggerSession, CodeMode } from "@swissspidy/webmcp-codemode";
+import { chromeTabSource, CodeMode } from "@swissspidy/webmcp-codemode";
 
 // Load QuickJS's wasm from the extension's own files (copied there by the build).
 const quickjs = newQuickJSWASMModule(
@@ -203,28 +212,42 @@ const quickjs = newQuickJSWASMModule(
 );
 
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+const source = chromeTabSource(tab.id!);
+const codeMode = await CodeMode.create(source, { quickjs });
+const result = await codeMode.execute(modelWrittenCode);
+// Later: source.dispose();
+```
+
+With the debugger instead:
+
+```ts
 const session = await chromeDebuggerSession(tab.id!);
 const codeMode = await CodeMode.create(session, { quickjs });
-const result = await codeMode.execute(modelWrittenCode);
 // Later: await session.detach();
 ```
 
-The extension needs these entries in its manifest:
+The manifest needs `'wasm-unsafe-eval'`, plus the permissions of the transport you use:
 
 ```json
 {
-  "permissions": ["debugger"],
+  "permissions": ["scripting", "webNavigation"],
+  "host_permissions": ["<all_urls>"],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   }
 }
 ```
 
-- **`debugger`** permission: Chrome shows a bar saying that the extension is debugging the browser while the session is attached. If the user dismisses the bar, or the tab closes, the debugger detaches. Calls then fail with `DebuggerDetachedError`, and `session.onDetach(listener)` reports it. A tab that DevTools or another extension is already debugging cannot be attached.
 - **`'wasm-unsafe-eval'`**: QuickJS is WebAssembly, which the default extension policy does not allow.
 - **`quickjs`**: by default, quickjs-emscripten loads `emscripten-module.wasm` from next to its JavaScript. Bundlers that do not copy that file (esbuild, for example) need the `quickjs` option. Either copy `@jitl/quickjs-wasmfile-release-sync/wasm` into the extension and point `newVariant` at it, as above, or use `@jitl/quickjs-singlefile-browser-release-sync`, which has the wasm inlined. Vite copies the file itself.
 
-[`tests/extension.spec.ts`](tests/extension.spec.ts) builds such an extension with esbuild and runs code mode from its service worker.
+`chromeTabSource` needs no content script in the manifest. It injects a small agent ([`src/tab-agent.ts`](src/tab-agent.ts)) into every document the tab loads, in the extension's isolated world, so it works alongside the extension's own content scripts. It follows navigations with `chrome.webNavigation`, and a call whose document unloads before answering resolves as navigated, as with CDP. Each listing names the exact tool registrations: a call to a tool re-registered in the meantime is refused by `executeTool()` before it runs, and is retried against the new registration, which `onToolCall` is asked about again. Only the main frame's own tools are listed. Closing the tab, or calling `source.dispose()`, fails calls still waiting for an answer.
+
+`chromeDebuggerSession` makes Chrome show a bar saying that the extension is debugging the browser. If the user dismisses the bar, or the tab closes, the debugger detaches; calls then fail with `DebuggerDetachedError`, and `session.onDetach(listener)` reports it. A tab that DevTools or another extension is already debugging cannot be attached.
+
+Other environments can implement the `ToolSource` interface ([`src/source.ts`](src/source.ts)) and pass it to `CodeMode.create()`.
+
+[`tests/extension.spec.ts`](tests/extension.spec.ts) builds both kinds of extension with esbuild and runs code mode from their service workers.
 
 ### With your own agent
 
@@ -320,7 +343,7 @@ Two things explain the ptc column:
 ## Limits of the prototype
 
 - Approvals are exact only with registration ids (Chrome 159+). An approval covers one registration of a tool. With ids, the browser refuses a call to a registration that has been replaced, and the replacement goes through `onToolCall` again. Without ids (Chrome 158 and earlier), calls are routed by tool name: a replacement registered before the call is sent is approved again, but one registered in the few milliseconds before the browser runs the call runs under the earlier approval.
-- Chromium only, since it uses the CDP WebMCP domain. In an extension, that takes the `debugger` permission; tools reached through content scripts and `document.modelContext` are not supported. Cross-origin iframes in separate processes (OOPIFs) are not followed. Only the page the session belongs to is driven: no tabs or popups.
+- Chromium only: it uses the CDP WebMCP domain, or `document.modelContext` in an extension. Cross-origin iframes in separate processes (OOPIFs) are not followed. Only the page the session belongs to is driven: no tabs or popups.
 - If a tool with the same name exists on both the old and the new page, a call made right after a navigation starts can still reach the old document. `toolId` narrows this but does not remove it.
 - Return types appear in the declarations only from Chrome 159, which reports `outputSchema`. Before that, they show `unknown`.
 - Each script runs in a fresh context: variables do not carry over between `execute` calls.

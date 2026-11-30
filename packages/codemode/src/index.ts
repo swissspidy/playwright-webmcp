@@ -14,3 +14,8 @@ export { createMcpServer, TOOL_DEFINITIONS, toolDefinitions } from "./mcp.js";
 export type { McpInput, McpOutput, McpServerOptions } from "./mcp.js";
 export { chromeDebuggerSession, DebuggerDetachedError } from "./chrome.js";
 export type { ChromeDebuggerApi, ChromeDebuggerSession, ChromeDebuggerSessionOptions } from "./chrome.js";
+export { ChromeTabSource, chromeTabSource } from "./tabs.js";
+export type { ChromeTabSourceOptions } from "./tabs.js";
+export { tabAgent } from "./tab-agent.js";
+export { isToolSource } from "./source.js";
+export type { ToolSource } from "./source.js";

@@ -3,6 +3,7 @@ import { ToolRegistry, type CdpLikeSession, type InvokeOutcome, type ToolInfo } 
 import { QuickJSExecutor, type Executor, type ResolvedProvider, type ToolFn } from "./executor.js";
 import type { LogEntry, SandboxError, SandboxOptions, SandboxResult } from "./sandbox.js";
 import { sessionFor, type PageLike } from "./session.js";
+import { isToolSource, type ToolSource } from "./source.js";
 
 export interface ToolCallRequest {
   name: string;
@@ -147,18 +148,24 @@ export class CodeMode {
   private lastNavigation?: { tool: string; from: string; to?: string };
 
   private constructor(
-    readonly registry: ToolRegistry,
+    /** Where the page's tools come from: a `ToolRegistry` over CDP, or the `ToolSource` passed to `create()`. */
+    readonly registry: ToolSource,
     private readonly options: CodeModeOptions,
   ) {
     for (const p of options.knownPages ?? []) this.pages.set(p.page, structuredClone(p));
     this.remember();
   }
 
-  /** Attach to a Playwright page, a Puppeteer page, or any CDP session with `send` and `on`. */
-  static async create(target: PageLike | CdpLikeSession, options: CodeModeOptions = {}): Promise<CodeMode> {
-    const session = await sessionFor(target);
-    const registry = new ToolRegistry(session, { navigationGraceMs: options.navigationGraceMs, firstToolWaitMs: options.firstToolWaitMs });
-    await registry.start();
+  /**
+   * Attach to a Playwright page, a Puppeteer page, any CDP session with `send` and `on`, or a
+   * `ToolSource` such as `chromeTabSource()`. The CDP-related options (`navigationGraceMs`,
+   * `firstToolWaitMs`) only apply to CDP targets; a `ToolSource` takes its own.
+   */
+  static async create(target: PageLike | CdpLikeSession | ToolSource, options: CodeModeOptions = {}): Promise<CodeMode> {
+    const registry = isToolSource(target)
+      ? target
+      : new ToolRegistry(await sessionFor(target), { navigationGraceMs: options.navigationGraceMs, firstToolWaitMs: options.firstToolWaitMs });
+    await registry.start?.();
     await registry.settle();
     return new CodeMode(registry, options);
   }

@@ -14,6 +14,8 @@
  *   as `navigated` instead of passing the placeholder on as a result.
  */
 
+import type { ToolSource } from "./source.js";
+
 export interface CdpLikeSession {
   send(method: string, params?: Record<string, unknown>): Promise<any>;
   on(event: string, handler: (params: any) => void): unknown;
@@ -82,7 +84,7 @@ interface Pending {
 
 type Responded = { status: string; output?: unknown; errorText?: string; exception?: { description?: string } };
 
-export class ToolRegistry {
+export class ToolRegistry implements ToolSource {
   private readonly tools = new Map<string, ToolInfo>();
   private readonly frames = new Map<string, Frame>();
   private readonly pending = new Map<string, Pending>();
