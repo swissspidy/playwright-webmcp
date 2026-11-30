@@ -8,6 +8,7 @@
  * `Promise.all` runs host calls concurrently. Everything crosses the boundary
  * as JSON strings, so no guest object ever reaches the host.
  */
+import { MAX_LOG_ENTRIES, MAX_LOG_TEXT, serializeHostError, wrapUserCode } from "./common.js";
 import { getQuickJS, type QuickJSContext, type QuickJSDeferredPromise, type QuickJSWASMModule } from "quickjs-emscripten";
 
 export interface SandboxLimits {
@@ -44,13 +45,12 @@ export interface SandboxError {
   stack?: string;
 }
 
+export { wrapUserCode };
+
 export type SandboxResult = { ok: true; value: unknown; logs: LogEntry[] } | { ok: false; error: SandboxError; logs: LogEntry[] };
 
 /** Errors thrown by `host` reach the guest as Error objects with this name, message and extra own properties. */
 export type HostHandler = (op: string, payload: any) => Promise<unknown>;
-
-const MAX_LOG_ENTRIES = 500;
-const MAX_LOG_TEXT = 4000;
 
 /** Guest-side prelude. `__host(op, json)` and `__log(level, text)` are injected before it runs. */
 export function prelude(extra: string): string {
@@ -77,21 +77,6 @@ export function prelude(extra: string): string {
 })();
 ${extra}
 `;
-}
-
-/**
- * Wrap user code: either an async function expression, or a function body that may `return`.
- * `isExpression` decides whether code that starts like a function is one whole expression (the
- * sandbox compiles it to find out); a body that merely starts with an async helper is not.
- */
-export function wrapUserCode(code: string, isExpression: (source: string) => boolean): string {
-  // Models often wrap code in a Markdown fence.
-  const fenced = /^\s*```[\w-]*\n([\s\S]*?)\n```\s*$/.exec(code);
-  if (fenced) code = fenced[1];
-  const trimmed = code.trim().replace(/;+\s*$/, "");
-  const looksLikeFunction = /^async\s*(\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/.test(trimmed) || /^async\s+function\b/.test(trimmed);
-  const body = looksLikeFunction && isExpression(trimmed) ? `return await (${trimmed})();` : code;
-  return `(async () => {\n${body}\n})()`;
 }
 
 export async function runInSandbox(code: string, host: HostHandler, extraPrelude = "", limits: SandboxOptions = {}): Promise<SandboxResult> {
@@ -262,13 +247,4 @@ function dumpError(ctx: QuickJSContext, handle: Parameters<QuickJSContext["dump"
   const v = ctx.dump(handle);
   if (v && typeof v === "object") return { name: v.name ?? "Error", message: String(v.message ?? v), stack: v.stack };
   return { name: "Error", message: String(v) };
-}
-
-function serializeHostError(err: unknown): { name: string; message: string; data?: Record<string, unknown> } {
-  if (err instanceof Error) {
-    const data: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(err)) if (k !== "name" && k !== "message" && k !== "stack") data[k] = v;
-    return { name: err.name, message: err.message, ...(Object.keys(data).length ? { data } : {}) };
-  }
-  return { name: "Error", message: String(err) };
 }

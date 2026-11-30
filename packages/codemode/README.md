@@ -274,8 +274,9 @@ node examples/codemode-agent/agent.ts https://shop.example "Put two of the cheap
 Scripts run on executors with the same contract as [`@cloudflare/codemode`](https://www.npmjs.com/package/@cloudflare/codemode): `execute(code, providers)` returns `{ result, error?, logs? }`.
 
 - **`QuickJSExecutor` is the default.** It also works anywhere a Cloudflare codemode executor is expected, including in Node, where Cloudflare has no executor. Unlike their browser iframe executor, its timeout also stops `while (true) {}`, and it has a memory limit.
+- **`SandboxedFrameExecutor`** runs scripts on V8 in a worker inside a sandboxed frame, for browser extensions. See [Running scripts on V8 in an extension](#running-scripts-on-v8-in-an-extension).
 - **`CodeMode` accepts other executors** through the `executor` option, for example Cloudflare's `DynamicWorkerExecutor`. In that case:
-  - Errors cross as plain messages, so names such as `ToolUnavailableError` don't reach the script.
+  - Errors cross as plain messages, so names such as `ToolUnavailableError` don't reach the script, unless the executor also has a `run(code, providers)` method that returns `{ ok, value | error, logs }` (`DetailedExecutor`). Both built-in executors have one.
   - The sandbox limits are up to that executor.
 
 ```ts
@@ -290,6 +291,62 @@ await executor.execute("async () => codemode.add({ a: 2, b: 40 })", {
 });
 // → { result: 42, logs: [] }
 ```
+
+### Running scripts on V8 in an extension
+
+`QuickJSExecutor` interprets scripts. `SandboxedFrameExecutor` runs them on V8 instead, in a fresh dedicated worker per script, inside a [manifest sandbox page](https://developer.chrome.com/docs/extensions/reference/manifest/sandbox). That page has a null origin and no extension APIs, and its CSP may allow eval, which extension pages may not.
+
+```ts
+// In the side panel, an extension page or an offscreen document (it needs a document for the frame).
+import { CodeMode, chromeTabSource, SandboxedFrameExecutor } from "@swissspidy/webmcp-codemode";
+
+const executor = new SandboxedFrameExecutor({
+  src: chrome.runtime.getURL("sandbox.html"),
+  timeoutMs: 60_000,
+});
+const codeMode = await CodeMode.create(chromeTabSource(tabId), { executor });
+```
+
+```ts
+// sandbox.js, loaded by sandbox.html. This entry point does not bundle QuickJS.
+import { serveSandboxFrame } from "@swissspidy/webmcp-codemode/sandbox-frame";
+
+serveSandboxFrame();
+```
+
+```json
+{
+  "sandbox": { "pages": ["sandbox.html"] },
+  "content_security_policy": {
+    "sandbox": "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-eval'; worker-src blob:; connect-src 'none'"
+  }
+}
+```
+
+The sandbox CSP does the isolating: `connect-src 'none'` blocks `fetch`, XHR and WebSockets, and `script-src 'self'` blocks `importScripts` of anything else. The worker inherits that policy. The null origin leaves no cookies or storage, and the page has no `chrome.*` APIs. [`tests/sandbox-frame.spec.ts`](tests/sandbox-frame.spec.ts) checks each of these.
+
+How the two compare:
+
+|                          | `QuickJSExecutor`                                     | `SandboxedFrameExecutor`                                              |
+| ------------------------ | ----------------------------------------------------- | --------------------------------------------------------------------- |
+| Engine                   | QuickJS interpreter (WebAssembly)                     | V8, with its JIT                                                      |
+| Runs in                  | Node, any extension context (service worker included) | an extension document: side panel, extension page, offscreen document |
+| Extension CSP            | `'wasm-unsafe-eval'` for extension pages              | a sandbox page with `'unsafe-eval'` and `worker-src blob:`            |
+| Timeout stops busy loops | yes                                                   | yes (the worker is terminated)                                        |
+| Memory limit             | yes                                                   | no                                                                    |
+| Separate CPU-slice limit | yes                                                   | no                                                                    |
+| Network                  | none (no such globals)                                | blocked by the sandbox page's CSP                                     |
+
+Medians of 5 runs in Chrome 158 on a Linux container (`tests/sandbox-frame.spec.ts` prints them):
+
+| Script                    | QuickJS | Sandboxed frame |
+| ------------------------- | ------- | --------------- |
+| A trivial script          | 3 ms    | 21 ms           |
+| Sum of primes below 300k  | 512 ms  | 52 ms           |
+| Sort and group 50k rows   | 102 ms  | 41 ms           |
+| 200 sequential host calls | 11 ms   | 40 ms           |
+
+The frame costs about 20 ms per script (a new worker, and the messages through the frame) and about 0.15 ms more per tool call. It pays off for scripts that compute a lot. QuickJS remains the default: it runs anywhere, including the extension's service worker, and it limits memory.
 
 ## How navigation is handled
 

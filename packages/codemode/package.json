@@ -34,6 +34,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./sandbox-frame": {
+      "types": "./dist/sandbox-frame.d.ts",
+      "default": "./dist/sandbox-frame.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

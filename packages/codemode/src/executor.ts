@@ -30,6 +30,14 @@ export interface Executor {
   execute(code: string, providersOrFns: ResolvedProvider[] | Record<string, ToolFn>, options?: unknown): Promise<ExecuteResult>;
 }
 
+/**
+ * An executor that can also report error names, extra error properties and log levels. `CodeMode`
+ * uses `run()` when an executor has it, so scripts see `ToolUnavailableError` and the like.
+ */
+export interface DetailedExecutor extends Executor {
+  run(code: string, providers: ResolvedProvider[]): Promise<SandboxResult>;
+}
+
 const IDENT = /^[A-Za-z_$][\w$]*$/;
 
 export function normalizeProviders(providersOrFns: ResolvedProvider[] | Record<string, ToolFn>): ResolvedProvider[] {
@@ -66,7 +74,7 @@ export interface QuickJSExecutorOptions extends SandboxOptions {}
  * CPU-slice limits. Unlike a browser iframe or worker, its timeout also stops tight
  * synchronous loops.
  */
-export class QuickJSExecutor implements Executor {
+export class QuickJSExecutor implements DetailedExecutor {
   constructor(private readonly options: QuickJSExecutorOptions = {}) {}
 
   async execute(code: string, providersOrFns: ResolvedProvider[] | Record<string, ToolFn>): Promise<ExecuteResult> {

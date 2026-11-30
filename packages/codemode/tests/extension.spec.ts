@@ -1,104 +1,11 @@
-import { test as base, expect, chromium } from "@playwright/test";
-import { build } from "esbuild";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import puppeteer, { type Browser, type WebWorker } from "puppeteer-core";
+import { expect } from "@playwright/test";
+import { openTab, test } from "./extension/fixture.js";
 
 /**
  * Code mode inside a Chrome extension: bundled for the browser into an MV3 service worker, with
  * QuickJS loaded from the extension's own files, driving a tab through chrome.debugger (`debugger`)
  * or through content scripts (`content`, in an extension without the debugger permission).
- *
- * Puppeteer installs the extension over CDP (Extensions.loadUnpacked, which needs a pipe
- * connection), because branded Chrome ignores --load-extension.
  */
-
-type Transport = "debugger" | "content";
-type Extension = { browser: Browser; worker: WebWorker };
-
-/** Builds and launches the extension for a transport. */
-async function launch(transport: Transport): Promise<Extension & { close: () => Promise<void> }> {
-  const dir = mkdtempSync(join(tmpdir(), "codemode-extension-"));
-  await build({
-    entryPoints: [fileURLToPath(new URL("extension/sw.ts", import.meta.url))],
-    bundle: true,
-    format: "esm",
-    platform: "browser",
-    outfile: join(dir, "sw.js"),
-    logLevel: "warning",
-  });
-  const quickjs = createRequire(createRequire(import.meta.url).resolve("quickjs-emscripten"));
-  copyFileSync(quickjs.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"), join(dir, "quickjs.wasm"));
-  writeFileSync(
-    join(dir, "manifest.json"),
-    JSON.stringify({
-      manifest_version: 3,
-      name: "codemode test",
-      version: "1",
-      ...(transport === "debugger"
-        ? { permissions: ["debugger", "tabs"] }
-        : { permissions: ["scripting", "webNavigation", "tabs"], host_permissions: ["http://localhost/*", "http://127.0.0.1/*"] }),
-      background: { service_worker: "sw.js", type: "module" },
-      // QuickJS is WebAssembly, which the default MV3 policy does not allow.
-      content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
-    }),
-  );
-  const browser = await puppeteer.launch({
-    executablePath: process.env.PW_CHROMIUM ?? chromium.executablePath(),
-    headless: true,
-    pipe: true,
-    enableExtensions: true,
-    args: ["--enable-features=WebMCP", "--no-sandbox"],
-  });
-  const close = async () => {
-    await browser.close();
-    rmSync(dir, { recursive: true, force: true });
-  };
-  try {
-    const id = await browser.installExtension(dir);
-    const target = await browser.waitForTarget((t) => t.type() === "service_worker" && t.url().startsWith(`chrome-extension://${id}/`), {
-      timeout: 10_000,
-    });
-    return { browser, worker: (await target.worker())!, close };
-  } catch (err) {
-    await close();
-    throw err;
-  }
-}
-
-// One browser per transport and worker, launched when a test first needs it.
-const test = base.extend<{ transport: Transport; extension: Extension }, { launched: (t: Transport) => Promise<Extension> }>({
-  launched: [
-    async ({}, use) => {
-      const cache = new Map<Transport, ReturnType<typeof launch>>();
-      try {
-        await use((t) => {
-          if (!cache.has(t)) cache.set(t, launch(t));
-          return cache.get(t)!;
-        });
-      } finally {
-        for (const e of cache.values()) await e.then((x) => x.close()).catch(() => {});
-      }
-    },
-    { scope: "worker" },
-  ],
-  transport: ["debugger", { option: true }],
-  extension: async ({ launched, transport }, use) => use(await launched(transport)),
-});
-
-async function openTab({ browser, worker }: Extension, url: string) {
-  const page = await browser.newPage();
-  await page.goto(url);
-  await page.evaluate(() => localStorage.clear());
-  const tabId = await worker.evaluate(async (href) => {
-    const [tab] = await (globalThis as any).chrome.tabs.query({ url: href });
-    return tab.id as number;
-  }, page.url());
-  return { page, tabId };
-}
 
 for (const transport of ["debugger", "content"] as const) {
   test.describe(transport, () => {

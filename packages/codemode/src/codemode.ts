@@ -1,6 +1,6 @@
 import { declarations, pageKey, toolDefinitions, type KnownPage } from "./declarations.js";
 import { ToolRegistry, type CdpLikeSession, type InvokeOutcome, type ToolInfo } from "./registry.js";
-import { QuickJSExecutor, type Executor, type ResolvedProvider, type ToolFn } from "./executor.js";
+import { QuickJSExecutor, type DetailedExecutor, type Executor, type ResolvedProvider, type ToolFn } from "./executor.js";
 import type { LogEntry, SandboxError, SandboxOptions, SandboxResult } from "./sandbox.js";
 import { sessionFor, type PageLike } from "./session.js";
 import { isToolSource, type ToolSource } from "./source.js";
@@ -53,9 +53,9 @@ export interface CodeModeOptions extends SandboxOptions {
   firstToolWaitMs?: number;
   /**
    * Run scripts with another `@cloudflare/codemode`-compatible executor instead of the built-in
-   * QuickJS one. Such executors report errors as plain messages, so error names (for example
-   * ToolUnavailableError) and extra properties do not reach the script, and the sandbox limits
-   * above are up to that executor.
+   * QuickJS one, such as `SandboxedFrameExecutor`. The sandbox limits above are up to that executor.
+   * Executors without a `run()` method (see `DetailedExecutor`) report errors as plain messages, so
+   * error names (for example ToolUnavailableError) and extra properties do not reach the script.
    */
   executor?: Executor;
   /**
@@ -308,7 +308,7 @@ export class CodeMode {
     try {
       const providers = this.providers(host);
       const executor = this.options.executor ?? new QuickJSExecutor(this.options);
-      if (executor instanceof QuickJSExecutor) sandbox = await executor.run(code, providers);
+      if (typeof (executor as Partial<DetailedExecutor>).run === "function") sandbox = await (executor as DetailedExecutor).run(code, providers);
       else {
         const r = await executor.execute(code, providers);
         const logs = (r.logs ?? []).map(parseLog);
