@@ -22,42 +22,47 @@ type Extension = { browser: Browser; worker: WebWorker };
 /** Builds and launches the extension for a transport. */
 async function launch(transport: Transport): Promise<Extension & { close: () => Promise<void> }> {
   const dir = mkdtempSync(join(tmpdir(), "codemode-extension-"));
-  await build({
-    entryPoints: [fileURLToPath(new URL("extension/sw.ts", import.meta.url))],
-    bundle: true,
-    format: "esm",
-    platform: "browser",
-    outfile: join(dir, "sw.js"),
-    logLevel: "warning",
-  });
-  const quickjs = createRequire(createRequire(import.meta.url).resolve("quickjs-emscripten"));
-  copyFileSync(quickjs.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"), join(dir, "quickjs.wasm"));
-  writeFileSync(
-    join(dir, "manifest.json"),
-    JSON.stringify({
-      manifest_version: 3,
-      name: "codemode test",
-      version: "1",
-      ...(transport === "debugger"
-        ? { permissions: ["debugger", "tabs"] }
-        : { permissions: ["scripting", "webNavigation", "tabs"], host_permissions: ["http://localhost/*", "http://127.0.0.1/*"] }),
-      background: { service_worker: "sw.js", type: "module" },
-      // QuickJS is WebAssembly, which the default MV3 policy does not allow.
-      content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
-    }),
-  );
-  const browser = await puppeteer.launch({
-    executablePath: process.env.PW_CHROMIUM ?? chromium.executablePath(),
-    headless: true,
-    pipe: true,
-    enableExtensions: true,
-    args: ["--enable-features=WebMCP", "--no-sandbox"],
-  });
+  let browser: Browser | undefined;
+  // Every step after the directory exists cleans up after itself, launch failures included.
   const close = async () => {
-    await browser.close();
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      await browser?.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   };
   try {
+    await build({
+      entryPoints: [fileURLToPath(new URL("extension/sw.ts", import.meta.url))],
+      bundle: true,
+      format: "esm",
+      platform: "browser",
+      outfile: join(dir, "sw.js"),
+      logLevel: "warning",
+    });
+    const quickjs = createRequire(createRequire(import.meta.url).resolve("quickjs-emscripten"));
+    copyFileSync(quickjs.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"), join(dir, "quickjs.wasm"));
+    writeFileSync(
+      join(dir, "manifest.json"),
+      JSON.stringify({
+        manifest_version: 3,
+        name: "codemode test",
+        version: "1",
+        ...(transport === "debugger"
+          ? { permissions: ["debugger", "tabs"] }
+          : { permissions: ["scripting", "webNavigation", "tabs"], host_permissions: ["http://localhost/*", "http://127.0.0.1/*"] }),
+        background: { service_worker: "sw.js", type: "module" },
+        // QuickJS is WebAssembly, which the default MV3 policy does not allow.
+        content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
+      }),
+    );
+    browser = await puppeteer.launch({
+      executablePath: process.env.PW_CHROMIUM ?? chromium.executablePath(),
+      headless: true,
+      pipe: true,
+      enableExtensions: true,
+      args: ["--enable-features=WebMCP", "--no-sandbox"],
+    });
     const id = await browser.installExtension(dir);
     const target = await browser.waitForTarget((t) => t.type() === "service_worker" && t.url().startsWith(`chrome-extension://${id}/`), {
       timeout: 10_000,
@@ -211,8 +216,8 @@ test.describe("content scripts only", () => {
     const execute = (code: string) => worker.evaluate((tabId, code) => (self as any).execute(tabId, code), tabId, code);
     const r = await execute(`
       await tools.open_product({ id: 4 });
-      // getTools() orders tools by name, CDP by registration.
-      const late = (await browser.tools()).map((t) => t.name).sort();
+      // By name, where CDP lists tools in registration order.
+      const late = (await browser.tools()).map((t) => t.name);
       const wentBack = await browser.back();
       const onIndex = await browser.url();
       await browser.reload();
@@ -235,13 +240,25 @@ test.describe("content scripts only", () => {
   test("a call cut short by a closing tab fails instead of hanging", async ({ extension, transport, baseURL }) => {
     const { page, tabId } = await openTab(extension, `${baseURL}/`);
     const { worker } = extension;
-    await worker.evaluate((tabId, transport) => (self as any).attach(tabId, transport), tabId, transport);
-    const pending = worker.evaluate(
-      (tabId) => (self as any).execute(tabId, `await browser.sleep(300); return await tools.search_products({ query: "lamp" });`),
-      tabId,
+    // A tool that records that it started, and never answers.
+    await page.evaluate(() =>
+      (document as any).modelContext.registerTool({
+        name: "hold",
+        description: "Starts and never answers.",
+        execute: () => {
+          (window as any).held = true;
+          return new Promise(() => {});
+        },
+      }),
     );
+    await worker.evaluate((tabId, transport) => (self as any).attach(tabId, transport), tabId, transport);
+    const pending = worker.evaluate((tabId) => (self as any).execute(tabId, `return await tools.hold();`), tabId);
+    // Close the tab only once the call is in flight in the page.
+    await page.waitForFunction(() => (window as any).held === true);
     await page.close();
     const r = await pending;
     expect(r.ok).toBe(false);
+    expect(r.error.message).toMatch(/is gone/);
+    expect(r.calls).toEqual([expect.objectContaining({ name: "hold", outcome: "error", invoked: true })]);
   });
 });

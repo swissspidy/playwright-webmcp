@@ -171,7 +171,7 @@ test.describe("QuickJSExecutor (Cloudflare codemode executor contract)", () => {
     expect(await executor.execute("return 6 * 7", {})).toEqual({ result: 42, logs: [] });
     expect(loads).toBe(1);
     const failing = new QuickJSExecutor({ quickjs: Promise.reject(new Error("no wasm here")) });
-    expect(await failing.execute("return 1", {})).toEqual({ result: undefined, error: "no wasm here", logs: [] });
+    expect(await failing.execute("return 1", {})).toEqual({ result: undefined, error: "QuickJS could not be loaded: no wasm here", logs: [] });
   });
 
   test("wrapUserCode only calls code as a function when the check says it is one expression", () => {

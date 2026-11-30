@@ -421,7 +421,8 @@ export class CodeMode {
       // The tool may have been re-registered while the policy was deciding. Without registration ids
       // the browser routes the call by name, so it would reach the replacement under this approval;
       // start over with the current registration instead, which is approved on its own.
-      if (registry.get(name) !== tool) {
+      const current = registry.get(name);
+      if (!current || !sameRegistration(tool, current)) {
         if (attempt >= 5) {
           finish({ outcome: "error", error: "kept being re-registered" });
           throw hostError("ToolError", `Tool "${name}" kept being re-registered; the call was not started`, { tool: name });

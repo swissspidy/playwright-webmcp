@@ -204,7 +204,7 @@ Both need the same QuickJS setup:
 
 ```ts
 import { newQuickJSWASMModule, newVariant, RELEASE_SYNC } from "quickjs-emscripten";
-import { chromeTabSource, CodeMode } from "@swissspidy/webmcp-codemode";
+import { chromeDebuggerSession, chromeTabSource, CodeMode } from "@swissspidy/webmcp-codemode";
 
 // Load QuickJS's wasm from the extension's own files (copied there by the build).
 const quickjs = newQuickJSWASMModule(

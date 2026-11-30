@@ -76,7 +76,14 @@ export async function chromeDebuggerSession(tabId: number, options: ChromeDebugg
     detachedReason = reason;
     api.onEvent.removeListener(onEvent);
     api.onDetach.removeListener(onDetach);
-    for (const l of [...detachListeners]) l(reason);
+    // A failing listener must not keep the others, or the debugger's own detach, from running.
+    for (const l of [...detachListeners]) {
+      try {
+        l(reason);
+      } catch (err) {
+        console.error(err);
+      }
+    }
     detachListeners.clear();
   };
   const onDetach = (source: { tabId?: number }, reason: string) => {

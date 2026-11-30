@@ -96,7 +96,14 @@ export function wrapUserCode(code: string, isExpression: (source: string) => boo
 
 export async function runInSandbox(code: string, host: HostHandler, extraPrelude = "", limits: SandboxOptions = {}): Promise<SandboxResult> {
   const source = limits.quickjs;
-  const QuickJS = await (typeof source === "function" ? source() : (source ?? getQuickJS()));
+  let QuickJS: QuickJSWASMModule;
+  try {
+    QuickJS = await (typeof source === "function" ? source() : (source ?? getQuickJS()));
+  } catch (err) {
+    // Reported like any other failure, so CodeMode.execute() resolves with it.
+    const e = err instanceof Error ? err : new Error(String(err));
+    return { ok: false, error: { name: e.name, message: `QuickJS could not be loaded: ${e.message}` }, logs: [] };
+  }
   const runtime = QuickJS.newRuntime();
   runtime.setMemoryLimit(limits.memoryLimitBytes ?? 64 * 1024 * 1024);
   runtime.setMaxStackSize(limits.maxStackBytes ?? 1024 * 1024);

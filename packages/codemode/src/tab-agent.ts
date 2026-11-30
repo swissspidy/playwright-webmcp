@@ -53,6 +53,8 @@ export function tabAgent(channel: string): void {
     }
   };
   const list = async () => {
+    // Nobody to send it to, and nobody to say which snapshots are still needed; a reconnect lists afresh.
+    if (!port) return;
     const n = ++listing;
     let tools: any[];
     try {
@@ -61,7 +63,7 @@ export function tabAgent(channel: string): void {
       return;
     }
     // A newer listing has started; it reports the newer state.
-    if (n !== listing) return;
+    if (n !== listing || !port) return;
     const out: unknown[] = [];
     for (const tool of tools) {
       if (!ownTool(tool)) continue;
