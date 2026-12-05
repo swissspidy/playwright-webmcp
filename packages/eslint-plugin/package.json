@@ -1,6 +1,6 @@
 {
   "name": "@swissspidy/eslint-plugin-webmcp",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "ESLint rules that lint WebMCP registerTool() definitions statically, using the webmcp-lint rule engine.",
   "keywords": [
     "eslint",

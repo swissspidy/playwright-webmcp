@@ -1,5 +1,11 @@
 # @swissspidy/webmcp-lint
 
+## 0.5.1
+
+### Patch Changes
+
+- [#121](https://github.com/swissspidy/playwright-webmcp/pull/121) [`1093603`](https://github.com/swissspidy/playwright-webmcp/commit/1093603fdb4af37edecbd6ebc79d4f8cb01a5e1e) Thanks [@swissspidy](https://github.com/swissspidy)! - Snapshots no longer report each tool once per frame on Chrome 161. `getTools()` lists every frame's tools, and Chrome 161 marks the frame that registered a tool only with `source`, not `window`. `collectFrame()` now keeps a frame's own tools by `source`, and falls back to `window` on older builds.
+
 ## 0.5.0
 
 ### Minor Changes

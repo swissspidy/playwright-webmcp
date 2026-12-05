@@ -1,5 +1,12 @@
 # @swissspidy/eslint-plugin-webmcp
 
+## 0.5.1
+
+### Patch Changes
+
+- Updated dependencies [[`1093603`](https://github.com/swissspidy/playwright-webmcp/commit/1093603fdb4af37edecbd6ebc79d4f8cb01a5e1e)]:
+  - @swissspidy/webmcp-lint@0.5.1
+
 ## 0.5.0
 
 ### Minor Changes
