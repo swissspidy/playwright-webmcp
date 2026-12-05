@@ -13,6 +13,39 @@ test.describe("tool discovery", () => {
     expect(snapshot.tools.find((t) => t.name === "list_reviews")?.frame).toBe(1);
   });
 
+  test("each frame reports only the tools it registered, as Chrome 161's getTools() lists them", async ({ page, webmcp }) => {
+    await page.goto("/");
+    await expect(webmcp).toHaveTool("list_reviews");
+    // Chrome 161 lists every frame's tools in every frame and marks the registering document with
+    // `source` only (no `window`); `source` is null once that document is gone. Make the top frame's
+    // getTools() answer that way: its own tools, the iframe's tool and a stale registration.
+    await page.evaluate(() => {
+      const mc = (document as unknown as { modelContext: { getTools: () => Promise<object[]> } }).modelContext;
+      const getTools = mc.getTools.bind(mc);
+      mc.getTools = async () => {
+        const plain = (t: Record<string, unknown>, source: Window | null) => ({
+          name: t.name,
+          title: t.title,
+          description: t.description,
+          inputSchema: t.inputSchema,
+          annotations: t.annotations,
+          origin: t.origin,
+          source,
+        });
+        const own = (await getTools()) as Record<string, unknown>[];
+        const reviews = window.frames[0];
+        return [
+          ...own.filter((t) => t.name !== "list_reviews").map((t) => plain(t, window)),
+          plain({ name: "list_reviews", description: "Lists reviews.", origin: location.origin }, reviews),
+          plain({ name: "stale_tool", description: "From a document that was navigated away.", origin: location.origin }, null),
+        ];
+      };
+    });
+    const snapshot = await webmcp.snapshot();
+    const byFrame = snapshot.tools.map((t) => `${t.frame} ${t.name}`).sort();
+    expect(byFrame).toEqual(["0 add_to_cart", "0 search_products", "0 subscribe_newsletter", "1 list_reviews"]);
+  });
+
   test("toHaveTool with partial schema and source", async ({ page, webmcp }) => {
     await page.goto("/");
     await expect(webmcp).toHaveTool("search_products", {

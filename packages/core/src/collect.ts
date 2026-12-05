@@ -48,7 +48,10 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
   const seen = new Set<string>();
   for (const t of listed) {
     // Only report tools owned by this frame; parent/child tools are collected in their own frames.
-    if (t && t.window && t.window !== window) continue;
+    // getTools() lists other frames' tools too. Chrome 160 renamed the registering document's
+    // `window` to `source` (null once that document is gone); Chrome 161 dropped `window`.
+    // Without either (polyfills, older builds) the tool is taken as this frame's.
+    if (t && ("source" in t ? t.source !== window : "window" in t && t.window && t.window !== window)) continue;
     const decl = declarativeByName.get(t.name);
     seen.add(t.name);
     tools.push({
