@@ -20,6 +20,8 @@
     "lint:publish": "pnpm -r --filter './packages/*' exec publint --strict",
     "docs:rules": "node scripts/gen-rule-docs.mjs",
     "docs:rules:check": "node scripts/gen-rule-docs.mjs --check",
+    "docs:check": "node scripts/check-docs.mjs",
+    "changeset:check": "node scripts/check-changeset.mjs",
     "changeset": "changeset",
     "version-packages": "changeset version && pnpm install --lockfile-only",
     "release": "pnpm run build && changeset publish"

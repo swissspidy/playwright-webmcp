@@ -552,20 +552,9 @@ const result = lint(snapshotFromFrames(frames, { url: page.url() }));
 
 ## Development
 
-```sh
-pnpm install
-pnpm run build           # typecheck resolves workspace packages through their built declarations, so build first
-pnpm run typecheck
-pnpm run test:unit       # @swissspidy/webmcp-lint and @swissspidy/eslint-plugin-webmcp, node --test
-pnpm run test:e2e        # Playwright's Chromium with --enable-features=WebMCP; PW_CHROMIUM picks another binary, PW_ARGS adds flags
-pnpm run test:stable     # the same on Google Chrome Stable (npx playwright install chrome); Linux path by default, set PW_CHROMIUM elsewhere
-pnpm run test:dev        # the same on Google Chrome Dev (https://www.google.com/chrome/dev/); Linux path by default, set PW_CHROMIUM elsewhere
-pnpm run lint            # @swissspidy/eslint-plugin-webmcp on examples/react-shop and examples/angular-tasks
-pnpm run format          # Prettier; CI runs format:check
-pnpm run lint:publish    # publint on every package
-```
+`pnpm install`, then the scripts in [`package.json`](package.json), in the order [CI](.github/workflows/ci.yml) runs them: `build` comes first because `typecheck` resolves workspace packages through their built declarations. The e2e suites run [`examples/demo-site`](examples/demo-site) in Playwright's Chromium with `--enable-features=WebMCP`; the Playwright configs read `PW_CHROMIUM` (another binary) and `PW_ARGS` (more flags), and `test:stable` and `test:dev` default to the Linux paths of Google Chrome Stable and Dev.
 
-`examples/demo-site` is the page the Playwright suite runs against. The four packages share one version and are released together with [changesets](.changeset/README.md): add a changeset to your pull request, and the release workflow opens a version pull request whose merge publishes to npm with provenance. Types for the API itself come from the [`webmcp-types`](https://www.npmjs.com/package/webmcp-types) package, which `@swissspidy/playwright-webmcp` depends on and re-exports as `WebMCPTypes`.
+CI fails a pull request that changes a published package's `src/` without a changeset; see [releasing](.changeset/README.md). Types for the API itself come from the [`webmcp-types`](https://www.npmjs.com/package/webmcp-types) package, which `@swissspidy/playwright-webmcp` depends on and re-exports as `WebMCPTypes`.
 
 ## Recordings and evals
 
