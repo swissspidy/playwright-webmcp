@@ -22,6 +22,14 @@ concurrency:
 #    package's version and creates its GitHub release, as changeset publish did.
 #    A staged version goes public only once a maintainer approves it with 2FA,
 #    on npmjs.com (Staged Packages) or with `npm stage approve <stage-id>`.
+#
+# Set up outside this repository, so no check here can catch it missing:
+# - Each published package on npm names this repository and this file as its
+#   trusted publisher, allowing staged publishes only. A trusted publisher
+#   configuration expires unless used within 48 hours of being created, so run
+#   a release within that window after creating or recreating one.
+# - Settings > Actions > General > "Allow GitHub Actions to create and approve
+#   pull requests", so the version job can open its pull request.
 
 jobs:
   version:

@@ -550,12 +550,6 @@ const frames = await Promise.all(page.frames().map((f) => f.evaluate(collectFram
 const result = lint(snapshotFromFrames(frames, { url: page.url() }));
 ```
 
-## Development
-
-`pnpm install`, then the scripts in [`package.json`](package.json), in the order [CI](.github/workflows/ci.yml) runs them: `build` comes first because `typecheck` resolves workspace packages through their built declarations. The e2e suites run [`examples/demo-site`](examples/demo-site) in Playwright's Chromium with `--enable-features=WebMCP`; the Playwright configs read `PW_CHROMIUM` (another binary) and `PW_ARGS` (more flags), and `test:stable` and `test:dev` default to the Linux paths of Google Chrome Stable and Dev.
-
-CI fails a pull request that changes a published package's `src/` without a changeset; see [releasing](.changeset/README.md). Types for the API itself come from the [`webmcp-types`](https://www.npmjs.com/package/webmcp-types) package, which `@swissspidy/playwright-webmcp` depends on and re-exports as `WebMCPTypes`.
-
 ## Recordings and evals
 
 Every recording the fixture makes, whether from `call()`, `smoke()`, the CDP collector, or the Prompt API harness, is a list of `RecordedCall` entries: tool, arguments, result or error, timing, and who made the call. A recording is a useful regression test on its own (`toMatchCalls()` here, `webmcp-evals smoke` in the CLI), and `codegen()` renders one as a Playwright test.
@@ -588,6 +582,7 @@ Chrome reports declarative form problems as DevTools issues (missing tool name o
 - The `promptApi` harness follows Chromium's tool-use protocol as specified in its IDL and web tests; it has not been run against a released build with the on-device model and tool use enabled.
 - Page-side recording covers executions that go through `document.modelContext` in the page, including the ones the `promptApi` fixture and `toolsForAgent()` callables trigger. Calls driven by Chrome's own built-in agent are only visible through the CDP collector.
 - The declarative schema derivation follows the explainer, whose exact algorithm is still marked as TBD.
+- Types for the API itself come from the [`webmcp-types`](https://www.npmjs.com/package/webmcp-types) package, which `@swissspidy/playwright-webmcp` depends on and re-exports as `WebMCPTypes`.
 - The similarity rule is lexical. Embedding-based similarity was considered and left out for now.
 - On-device runs need Chrome Canary with the flags above; the fake model covers CI.
 
