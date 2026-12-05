@@ -60,12 +60,12 @@
   },
   "dependencies": {
     "@swissspidy/webmcp-lint": "workspace:*",
-    "webmcp-types": "^0.2.0"
+    "webmcp-types": "^0.2.1"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
-    "@types/node": "^26.6.6",
-    "ai": "^7.0.178",
+    "@playwright/test": "1.65.2",
+    "@types/node": "^26.6.11",
+    "ai": "^7.1.0",
     "typescript": "^7.0.2"
   }
 }

@@ -74,7 +74,7 @@ async function launch(transport: Transport): Promise<Extension & { close: () => 
       enableExtensions: true,
       args: ["--enable-features=WebMCP", "--no-sandbox"],
     });
-    const id = await browser.installExtension(dir);
+    const { id } = await browser.installExtension(dir);
     const target = await browser.waitForTarget((t) => t.type() === "service_worker" && t.url().startsWith(`chrome-extension://${id}/`), {
       timeout: 10_000,
     });

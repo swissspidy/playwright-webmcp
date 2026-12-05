@@ -31,9 +31,8 @@ test.describe("angular tasks", () => {
     await expect(page.getByRole("checkbox", { name: "Complete Write the release notes" })).toBeChecked();
     expect(await webmcp.call("complete_task", { id: 99 })).toEqual({ error: "No task has the id 99." });
 
-    // Calling the form tool submits the form; Angular answers in the MCP content shape.
-    const added = await webmcp.call("add_task", { title: "Book the venue", priority: "high" });
-    expect(added.content[0].text).toBe("Form submitted successfully.");
+    // Calling the form tool submits the form; Angular answers with { success, errors }, as its output schema declares.
+    expect(await webmcp.call("add_task", { title: "Book the venue", priority: "high" })).toEqual({ success: true });
     await expect(page.getByText("Book the venue")).toBeVisible();
 
     expect(webmcp).toMatchCalls([
@@ -47,15 +46,15 @@ test.describe("angular tasks", () => {
   });
 
   test("the form's validation errors reach the agent", async ({ page, webmcp }) => {
-    const missingTitle = await webmcp.call("add_task", { title: "", priority: "normal" });
-    expect(missingTitle.content[0].text).toBe("Form submission failed:\ntitle: required");
+    expect(await webmcp.call("add_task", { title: "", priority: "normal" })).toEqual({ success: false, errors: ["title: required"] });
     // required() accepts whitespace; the board would trim it to an empty title, so the form rejects it.
-    const blankTitle = await webmcp.call("add_task", { title: "   ", priority: "normal" });
-    expect(blankTitle.content[0].text).toBe("Form submission failed:\ntitle: must not be blank");
+    expect(await webmcp.call("add_task", { title: "   ", priority: "normal" })).toEqual({ success: false, errors: ["title: must not be blank"] });
     await expect(page.locator("li")).toHaveCount(3);
 
-    const badPriority = await webmcp.call("add_task", { title: "Plan the offsite", priority: "urgent" });
-    expect(badPriority.content[0].text).toBe("Form submission failed:\npriority: must be low, normal or high");
+    expect(await webmcp.call("add_task", { title: "Plan the offsite", priority: "urgent" })).toEqual({
+      success: false,
+      errors: ["priority: must be low, normal or high"],
+    });
     await expect(page.getByText("Plan the offsite")).toHaveCount(0);
   });
 });

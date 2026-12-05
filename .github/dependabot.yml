@@ -1,36 +1,71 @@
 version: 2
 updates:
+  # One pnpm workspace with one lockfile, so a single entry at the root covers
+  # every package and example.
+  #
+  # Minor and patch updates arrive as at most two grouped PRs a week
+  # (dependencies and devDependencies), plus one per ecosystem whose packages
+  # must move in lockstep. A major update gets a PR of its own, because each
+  # needs a look at its changelog. A group lists the update types it takes;
+  # whatever it does not take falls through to the next matching group, or to
+  # a PR of its own.
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
+      day: monday
+    open-pull-requests-limit: 5
+    versioning-strategy: increase
+    # Skip releases younger than a week (two for majors), which are the ones
+    # most likely to be pulled or to get a quick fix release.
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
     groups:
+      # Pinned to an exact version everywhere, and @playwright/test and
+      # playwright must match: every update, majors included, in one PR.
       playwright:
         patterns:
           - "@playwright/*"
           - playwright
           - playwright-core
-      typescript:
+      # The @angular/* packages require each other at the same version.
+      angular:
         patterns:
-          - typescript
-          - "@types/*"
-      tooling:
+          - "@angular/*"
+          - "@angular-devkit/*"
+      # react-dom requires the exact same react version.
+      react:
         patterns:
-          - "@changesets/*"
-          - prettier
-          - publint
-    versioning-strategy: increase
-    cooldown:
-      default-days: 7
+          - react
+          - react-dom
+          - "@types/react"
+          - "@types/react-dom"
+      # Everything else, minor and patch only.
+      dependencies:
+        dependency-type: production
+        update-types:
+          - minor
+          - patch
+      dev-dependencies:
+        dependency-type: development
+        update-types:
+          - minor
+          - patch
+      # Security updates, whatever the package, in one PR rather than one each.
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"
 
   - package-ecosystem: github-actions
     directory: /
+    # Actions are pinned to commit SHAs and change slowly.
     schedule:
-      interval: weekly
+      interval: monthly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns:
           - "*"
-    cooldown:
-      default-days: 7
