@@ -35,9 +35,21 @@ const published = readdirSync("packages")
   })
   .map((dir) => `packages/${dir}/src/`);
 
-const changed = git("diff", "--name-only", "--diff-filter=d", range).split("\n").filter(Boolean);
-const source = changed.filter((f) => published.some((p) => f.startsWith(p)));
-const changesets = changed.filter((f) => /^\.changeset\/[^/]+\.md$/.test(f) && f !== ".changeset/README.md");
+// One entry per change: its status letter and every path it involves, so a
+// deletion and both ends of a rename count as source changes too.
+const changes = git("diff", "--name-status", "-M", range)
+  .split("\n")
+  .filter(Boolean)
+  .map((line) => {
+    const [status, ...paths] = line.split("\t");
+    return { status: status[0], paths };
+  });
+const source = [...new Set(changes.flatMap((c) => c.paths).filter((f) => published.some((p) => f.startsWith(p))))];
+// Only a changeset this change adds counts; editing a pending one is not a new release note.
+const changesets = changes
+  .filter((c) => c.status === "A")
+  .map((c) => c.paths[0])
+  .filter((f) => /^\.changeset\/[^/]+\.md$/.test(f) && f !== ".changeset/README.md");
 
 if (source.length && !changesets.length) {
   console.error("This change touches published source but adds no changeset:");

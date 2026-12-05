@@ -84,9 +84,14 @@ function checkTables(file, lines) {
     let j = i + 2;
     for (; j < lines.length && lines[j].startsWith("|"); j++) rows.push([j + 1, cells(lines[j])]);
     i = j;
-    const ruleRows = rows
-      .map(([n, c]) => [n, c, c[0].match(/^`(webmcp\/)?([a-z0-9-]+)`$/)])
-      .filter(([, , m]) => m && (rules.has(m[2]) || (m[1] && pluginIds.includes(m[2]))));
+    const known = (m) => rules.has(m[2]) || (m[1] && pluginIds.includes(m[2]));
+    const parsed = rows.map(([n, c]) => [n, c, c[0].match(/^`(webmcp\/)?([a-z0-9-]+)`$/)]);
+    // A rule table, by its header: every id it lists has to exist, so a row
+    // left behind by a removed rule fails instead of being skipped.
+    if (header[0] === "rule" && ["severity", "scope", "recommended"].some((name) => col(name) >= 0)) {
+      for (const [n, , m] of parsed) if (m && !known(m)) fail(file, n, `\`${m[1] ?? ""}${m[2]}\` is not a rule the code defines.`);
+    }
+    const ruleRows = parsed.filter(([, , m]) => m && known(m));
     if (ruleRows.length === 0) continue;
 
     const listed = new Set();
