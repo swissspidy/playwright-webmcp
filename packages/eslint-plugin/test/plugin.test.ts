@@ -1059,14 +1059,21 @@ test("JSX forms: dynamic label text, external aria-labelledby, wrapping radio la
       },
     ],
   });
-  // Conditional ID targets and custom component ID targets are dynamic and must not trigger false length warnings.
+  // Conditional ID targets and custom component ID targets (including nested children) are dynamic,
+  // while conditional wrapping labels still lint their wrapped control's description length.
   const long = "x".repeat(160);
   jsxTester.run("param-description-length", plugin.rules["param-description-length"], {
     valid: [
       `const C = ({ showExtra }) => <div><span id="hint">Short</span>{showExtra && <span id="hint">${long}</span>}<form toolname="search" tooldescription="Search the catalogue"><input name="q" aria-labelledby="hint" /></form></div>;`,
       `const C = () => <div><ShortText id="hint">${long}</ShortText><form toolname="search" tooldescription="Search the catalogue"><input name="q" aria-labelledby="hint" /></form></div>;`,
+      `const C = () => <div><Hidden><span id="hint">${long}</span></Hidden><form toolname="search" tooldescription="Search the catalogue"><input name="q" aria-labelledby="hint" /></form></div>;`,
     ],
-    invalid: [],
+    invalid: [
+      {
+        code: `const C = ({ show }) => <form toolname="search" tooldescription="Search the catalogue">{show && <label>${long}<input name="q" /></label>}</form>;`,
+        errors: 1,
+      },
+    ],
   });
 });
 

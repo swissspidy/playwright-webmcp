@@ -84,7 +84,7 @@ function hasSpread(el: JSXOpeningElementNode): boolean {
 }
 
 /** Whether a spread comes after the last time the attribute is written (or it is not written) and may supply it. */
-function spreadMaySet(el: JSXOpeningElementNode, name: string, resolve: Resolver): boolean {
+function spreadMaySet(el: JSXOpeningElementNode, name: string): boolean {
   const target = name.toLowerCase();
   let written = -1;
   el.attributes.forEach((a, i) => {
@@ -93,9 +93,10 @@ function spreadMaySet(el: JSXOpeningElementNode, name: string, resolve: Resolver
   return el.attributes.some((a, i) => {
     if (a.type !== "JSXSpreadAttribute" || i <= written) return false;
     if (!a.argument) return true;
-    const resolved = unwrap(resolve(a.argument));
-    if (resolved.type !== "ObjectExpression") return true;
-    for (const prop of resolved.properties) {
+    // Only trust direct object literals; aliased objects may be mutated through another reference.
+    const arg = unwrap(a.argument);
+    if (arg.type !== "ObjectExpression") return true;
+    for (const prop of arg.properties) {
       if (prop.type !== "Property" || prop.computed) return true;
       const key =
         prop.key.type === "Identifier" ? prop.key.name : prop.key.type === "Literal" && typeof prop.key.value === "string" ? prop.key.value : undefined;
@@ -119,7 +120,8 @@ function* elementsWithContext(node: unknown, conditional = false, seen = new Set
     const el = record as unknown as JSXElementNode;
     yield { el, conditional };
     if (tagName(el) === "form") return;
-    yield* elementsWithContext(el.children, conditional, seen);
+    // Children of a custom component may not render at runtime, so mark nested targets conditional.
+    yield* elementsWithContext(el.children, conditional || isComponentElement(el), seen);
     return;
   }
   const nextConditional = conditional || (typeof record.type === "string" && CONDITIONAL_NODES.has(record.type));
@@ -207,7 +209,7 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
   const dynamic = new Set<string>();
   // A spread on the form may supply a missing or empty description, unless an attribute written after it overrides it.
   // Keep non-empty literal descriptions linted (e.g. for description-injection) even when a trailing spread is present.
-  if (description === DYNAMIC || (!(typeof description === "string" && description.trim()) && spreadMaySet(opening, "tooldescription", resolve))) {
+  if (description === DYNAMIC || (!(typeof description === "string" && description.trim()) && spreadMaySet(opening, "tooldescription"))) {
     dynamic.add("description");
   }
   const properties: Record<string, JsonSchema> = {};
@@ -247,15 +249,16 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
     }
     if (tagName(child) !== "label") continue;
     const htmlFor = attribute(child.openingElement, "htmlFor", resolve) ?? attribute(child.openingElement, "for", resolve);
-    const text = conditional ? DYNAMIC : staticText(child.children, resolve);
+    const wrapText = staticText(child.children, resolve);
+    const refText = conditional ? DYNAMIC : wrapText;
     if (typeof htmlFor === "string") {
       labelledIds.add(htmlFor);
-      if (text !== undefined) labelTexts.set(htmlFor, text);
+      if (refText !== undefined) labelTexts.set(htmlFor, refText);
     }
     for (const inner of elementsWithin(child.children)) {
       const innerTag = tagName(inner);
       if (innerTag === "input" || innerTag === "select" || innerTag === "textarea") {
-        wrappingLabels.set(inner, text);
+        wrappingLabels.set(inner, wrapText);
       }
     }
   }
