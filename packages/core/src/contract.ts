@@ -128,37 +128,53 @@ function groupByKey(tools: ContractTool[]): Map<string, ContractTool[]> {
   return map;
 }
 
+function diffTool(prev: ContractTool, t: ContractTool): ContractChange[] {
+  const out: ContractChange[] = [];
+  if ((prev.title ?? "") !== (t.title ?? "")) out.push({ kind: "title-changed", tool: t.name, detail: `"${prev.title ?? ""}" -> "${t.title ?? ""}"` });
+  if (prev.description !== t.description) out.push({ kind: "description-changed", tool: t.name, detail: `"${prev.description}" -> "${t.description}"` });
+  out.push(...schemaChanges(t.name, prev.inputSchema, t.inputSchema));
+  if (JSON.stringify(sortKeys(prev.annotations ?? null)) !== JSON.stringify(sortKeys(t.annotations ?? null)))
+    out.push({ kind: "annotations-changed", tool: t.name, detail: "annotations changed" });
+  if (prev.source !== t.source) out.push({ kind: "source-changed", tool: t.name, detail: `${prev.source} -> ${t.source}` });
+  return out;
+}
+
 export function diffContracts(before: ToolContract, after: ToolContract): ContractChange[] {
   const b = groupByKey(before.tools);
   const a = groupByKey(after.tools);
+  const keys = new Set([...a.keys(), ...b.keys()]);
   const out: ContractChange[] = [];
-  for (const [k, afterList] of a) {
-    const beforeList = b.get(k) ?? [];
-    for (let i = beforeList.length; i < afterList.length; i++) {
-      const t = afterList[i];
+  for (const k of keys) {
+    const remBefore = [...(b.get(k) ?? [])];
+    const remAfter = [...(a.get(k) ?? [])];
+    // 1. Pair identical records first so reordered duplicates or removals do not cause false diffs.
+    for (let i = remBefore.length - 1; i >= 0; i--) {
+      const match = remAfter.findIndex((t) => diffTool(remBefore[i], t).length === 0);
+      if (match !== -1) {
+        remBefore.splice(i, 1);
+        remAfter.splice(match, 1);
+      }
+    }
+    // 2. Pair remaining records with the same source before falling back to positional order.
+    for (let i = 0; i < remBefore.length;) {
+      const match = remAfter.findIndex((t) => t.source === remBefore[i].source);
+      if (match !== -1) {
+        out.push(...diffTool(remBefore[i], remAfter[match]));
+        remBefore.splice(i, 1);
+        remAfter.splice(match, 1);
+      } else {
+        i++;
+      }
+    }
+    const paired = Math.min(remBefore.length, remAfter.length);
+    for (let i = 0; i < paired; i++) out.push(...diffTool(remBefore[i], remAfter[i]));
+    for (let i = paired; i < remAfter.length; i++) {
+      const t = remAfter[i];
       out.push({ kind: "tool-added", tool: t.name, detail: `new ${t.source} tool at ${t.origin}` });
     }
-  }
-  for (const [k, beforeList] of b) {
-    const afterList = a.get(k) ?? [];
-    for (let i = afterList.length; i < beforeList.length; i++) {
-      const t = beforeList[i];
+    for (let i = paired; i < remBefore.length; i++) {
+      const t = remBefore[i];
       out.push({ kind: "tool-removed", tool: t.name, detail: `${t.source} tool at ${t.origin} is gone` });
-    }
-  }
-  for (const [k, afterList] of a) {
-    const beforeList = b.get(k);
-    if (!beforeList) continue;
-    const paired = Math.min(beforeList.length, afterList.length);
-    for (let i = 0; i < paired; i++) {
-      const prev = beforeList[i];
-      const t = afterList[i];
-      if ((prev.title ?? "") !== (t.title ?? "")) out.push({ kind: "title-changed", tool: t.name, detail: `"${prev.title ?? ""}" -> "${t.title ?? ""}"` });
-      if (prev.description !== t.description) out.push({ kind: "description-changed", tool: t.name, detail: `"${prev.description}" -> "${t.description}"` });
-      out.push(...schemaChanges(t.name, prev.inputSchema, t.inputSchema));
-      if (JSON.stringify(sortKeys(prev.annotations ?? null)) !== JSON.stringify(sortKeys(t.annotations ?? null)))
-        out.push({ kind: "annotations-changed", tool: t.name, detail: "annotations changed" });
-      if (prev.source !== t.source) out.push({ kind: "source-changed", tool: t.name, detail: `${prev.source} -> ${t.source}` });
     }
   }
   return out;

@@ -356,6 +356,14 @@ test("diffContracts and renderToolDocs handle key order and malformed schemas sa
     ],
   };
   assert.ok(diffContracts(dupBefore, dupAfter).some((c) => c.kind === "schema-changed"));
+
+  // Reordered identical duplicates report no changes; removing the first reports the correct removed record.
+  const dupReordered: ToolContract = { version: 1, tools: [dupBefore.tools[1], dupBefore.tools[0]] };
+  assert.deepEqual(diffContracts(dupBefore, dupReordered), []);
+  const firstRemoved = diffContracts(dupReordered, { version: 1, tools: [dupBefore.tools[0]] });
+  assert.equal(firstRemoved.length, 1);
+  assert.equal(firstRemoved[0].kind, "tool-removed");
+  assert.match(firstRemoved[0].detail, /declarative/);
 });
 
 test("review fixes: bounded optional backtracking, combined bounds, capped valid omission, custom capability patterns, and extended schema keywords", () => {
