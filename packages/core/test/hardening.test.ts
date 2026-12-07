@@ -327,6 +327,35 @@ test("diffContracts and renderToolDocs handle key order and malformed schemas sa
   assert.deepEqual(diffContracts(c1, c2), []);
   const md = renderToolDocs(c1);
   assert.match(md, /## `search`/);
+
+  // Duplicate origin+name rows (e.g. listed tool + fallback declarative form) are all compared.
+  const dupBefore: ToolContract = {
+    version: 1,
+    tools: [
+      {
+        name: "search",
+        origin: "https://a.test",
+        source: "imperative",
+        description: "Search",
+        inputSchema: { type: "object", properties: { q: { type: "string" } } },
+      },
+      { name: "search", origin: "https://a.test", source: "declarative", description: "Form", inputSchema: { type: "object", properties: {} } },
+    ],
+  };
+  const dupAfter: ToolContract = {
+    version: 1,
+    tools: [
+      {
+        name: "search",
+        origin: "https://a.test",
+        source: "imperative",
+        description: "Search",
+        inputSchema: { type: "object", properties: { q: { type: "number" } } },
+      },
+      { name: "search", origin: "https://a.test", source: "declarative", description: "Form", inputSchema: { type: "object", properties: {} } },
+    ],
+  };
+  assert.ok(diffContracts(dupBefore, dupAfter).some((c) => c.kind === "schema-changed"));
 });
 
 test("review fixes: bounded optional backtracking, combined bounds, capped valid omission, custom capability patterns, and extended schema keywords", () => {

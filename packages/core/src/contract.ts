@@ -82,7 +82,7 @@ export function toContract(snapshot: PageSnapshot): ToolContract {
       source: t.source,
       origin: t.origin,
     }))
-    .sort((a, b) => a.name.localeCompare(b.name) || a.origin.localeCompare(b.origin));
+    .sort((a, b) => a.name.localeCompare(b.name) || a.origin.localeCompare(b.origin) || a.source.localeCompare(b.source));
   return { version: 1, tools };
 }
 
@@ -114,22 +114,52 @@ function schemaChanges(tool: string, before: JsonSchema | null, after: JsonSchem
   return out;
 }
 
+function groupByKey(tools: ContractTool[]): Map<string, ContractTool[]> {
+  const map = new Map<string, ContractTool[]>();
+  for (const t of tools) {
+    const k = `${t.origin} ${t.name}`;
+    let list = map.get(k);
+    if (!list) {
+      list = [];
+      map.set(k, list);
+    }
+    list.push(t);
+  }
+  return map;
+}
+
 export function diffContracts(before: ToolContract, after: ToolContract): ContractChange[] {
-  const key = (t: ContractTool) => `${t.origin} ${t.name}`;
-  const b = new Map(before.tools.map((t) => [key(t), t]));
-  const a = new Map(after.tools.map((t) => [key(t), t]));
+  const b = groupByKey(before.tools);
+  const a = groupByKey(after.tools);
   const out: ContractChange[] = [];
-  for (const [k, t] of a) if (!b.has(k)) out.push({ kind: "tool-added", tool: t.name, detail: `new ${t.source} tool at ${t.origin}` });
-  for (const [k, t] of b) if (!a.has(k)) out.push({ kind: "tool-removed", tool: t.name, detail: `${t.source} tool at ${t.origin} is gone` });
-  for (const [k, t] of a) {
-    const prev = b.get(k);
-    if (!prev) continue;
-    if ((prev.title ?? "") !== (t.title ?? "")) out.push({ kind: "title-changed", tool: t.name, detail: `"${prev.title ?? ""}" -> "${t.title ?? ""}"` });
-    if (prev.description !== t.description) out.push({ kind: "description-changed", tool: t.name, detail: `"${prev.description}" -> "${t.description}"` });
-    out.push(...schemaChanges(t.name, prev.inputSchema, t.inputSchema));
-    if (JSON.stringify(sortKeys(prev.annotations ?? null)) !== JSON.stringify(sortKeys(t.annotations ?? null)))
-      out.push({ kind: "annotations-changed", tool: t.name, detail: "annotations changed" });
-    if (prev.source !== t.source) out.push({ kind: "source-changed", tool: t.name, detail: `${prev.source} -> ${t.source}` });
+  for (const [k, afterList] of a) {
+    const beforeList = b.get(k) ?? [];
+    for (let i = beforeList.length; i < afterList.length; i++) {
+      const t = afterList[i];
+      out.push({ kind: "tool-added", tool: t.name, detail: `new ${t.source} tool at ${t.origin}` });
+    }
+  }
+  for (const [k, beforeList] of b) {
+    const afterList = a.get(k) ?? [];
+    for (let i = afterList.length; i < beforeList.length; i++) {
+      const t = beforeList[i];
+      out.push({ kind: "tool-removed", tool: t.name, detail: `${t.source} tool at ${t.origin} is gone` });
+    }
+  }
+  for (const [k, afterList] of a) {
+    const beforeList = b.get(k);
+    if (!beforeList) continue;
+    const paired = Math.min(beforeList.length, afterList.length);
+    for (let i = 0; i < paired; i++) {
+      const prev = beforeList[i];
+      const t = afterList[i];
+      if ((prev.title ?? "") !== (t.title ?? "")) out.push({ kind: "title-changed", tool: t.name, detail: `"${prev.title ?? ""}" -> "${t.title ?? ""}"` });
+      if (prev.description !== t.description) out.push({ kind: "description-changed", tool: t.name, detail: `"${prev.description}" -> "${t.description}"` });
+      out.push(...schemaChanges(t.name, prev.inputSchema, t.inputSchema));
+      if (JSON.stringify(sortKeys(prev.annotations ?? null)) !== JSON.stringify(sortKeys(t.annotations ?? null)))
+        out.push({ kind: "annotations-changed", tool: t.name, detail: "annotations changed" });
+      if (prev.source !== t.source) out.push({ kind: "source-changed", tool: t.name, detail: `${prev.source} -> ${t.source}` });
+    }
   }
   return out;
 }
