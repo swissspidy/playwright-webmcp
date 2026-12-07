@@ -117,7 +117,7 @@ export async function collectSnapshot(page: Page, cdp: CdpCollector | undefined)
       if (fromRegistry.length) {
         const frame: FrameCollectResult["frame"] = r?.frame ?? {
           url,
-          origin: safeOrigin(url),
+          origin: fallbackFrameOrigin(frames[i], topOrigin),
           isTop: i === 0,
           api: "native",
           error: "evaluate failed",
@@ -129,7 +129,8 @@ export async function collectSnapshot(page: Page, cdp: CdpCollector | undefined)
       }
     }
     if (!r) {
-      snapshot.frames.push({ url: frames[i].url(), origin: safeOrigin(frames[i].url()), isTop: i === 0, api: "none" });
+      const origin = fallbackFrameOrigin(frames[i], topOrigin);
+      snapshot.frames.push({ url: frames[i].url(), origin, isTop: i === 0, api: "none", crossOriginFromTop: i > 0 && origin !== topOrigin });
       continue;
     }
     snapshot.frames.push({ ...r.frame, crossOriginFromTop: i > 0 && r.frame.origin !== topOrigin });
@@ -150,4 +151,19 @@ export async function collectSnapshot(page: Page, cdp: CdpCollector | undefined)
     }
   }
   return snapshot;
+}
+
+/**
+ * Derive a frame's origin when page evaluation was unavailable: `about:blank`
+ * and `about:srcdoc` documents inherit their creator's origin rather than
+ * having an opaque `"null"` origin.
+ */
+function fallbackFrameOrigin(frame: Frame, topOrigin: string): string {
+  let cur: Frame | null = frame;
+  while (cur) {
+    const u = cur.url();
+    if (u && u !== "about:blank" && !u.startsWith("about:srcdoc")) return safeOrigin(u);
+    cur = cur.parentFrame();
+  }
+  return topOrigin;
 }

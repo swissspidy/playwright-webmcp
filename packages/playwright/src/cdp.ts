@@ -488,6 +488,10 @@ export class CdpCollector {
       ticket.outcome = outcome;
       // Keep the ticket discoverable by invocationId while unconfirmed so a concurrent owner can steal it.
       this.tickets.set(params.invocationId, ticket);
+    } else if (!ticket && (this.unconfirmed.get(entry.name)?.size ?? 0) > 0) {
+      // Another concurrent invoke() for this tool is still waiting for its command reply (e.g. after
+      // a provisional ticket takeover); hold until that command confirms or all unconfirmed finish.
+      this.held.set(params.invocationId, { call, outcome });
     } else {
       this.options.onCall?.(call, { ours: Boolean(ticket) });
       if (ticket) {
