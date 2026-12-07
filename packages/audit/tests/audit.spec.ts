@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { audit, compareWithBaseline, renderMarkdown, type AuditReport } from "../src/index.js";
+import { audit, compareWithBaseline, detectDrift, mergeChromiumArgs, renderMarkdown, type AuditReport, type PageAudit } from "../src/index.js";
+import { parseHeaders } from "../src/cli.js";
 
 test("audit crawls the demo site and reports drift", async ({ browser, baseURL }) => {
   const report = await audit({ url: baseURL!, maxPages: 6, smoke: true, browser, settleMs: 1400, headers: { "x-webmcp-audit": "1" } });
@@ -144,4 +145,57 @@ test("the CLI prints GitHub annotations, honours --fail-on and --header, and rea
   const usage = run("http://localhost:4173/", "--header", "no-colon");
   expect(usage.status).toBe(2);
   expect(usage.stderr).toContain('--header expects "Name: value"');
+});
+
+test("audit marks HTTP error pages as error and validates malformed URLs before launch", async ({ browser, baseURL }) => {
+  const missing = await audit({ url: `${baseURL}/definitely-missing-404`, crawl: false, browser, settleMs: 100 });
+  expect(missing.pages).toHaveLength(1);
+  expect(missing.pages[0].status).toBe("error");
+  expect(missing.pages[0].error).toMatch(/HTTP 404/);
+
+  await expect(audit({ url: "not a url" })).rejects.toThrow(TypeError);
+});
+
+test("mergeChromiumArgs merges --enable-features without disabling WebMCP", () => {
+  expect(mergeChromiumArgs()).toEqual(["--enable-features=WebMCP"]);
+  expect(mergeChromiumArgs(["--enable-features=PromptAPIForGeminiNano", "--disable-gpu"])).toEqual([
+    "--enable-features=WebMCP,PromptAPIForGeminiNano",
+    "--disable-gpu",
+  ]);
+  expect(mergeChromiumArgs(["--enable-features", "FeatureA,WebMCP", "--enable-features=FeatureB"])).toEqual(["--enable-features=WebMCP,FeatureA,FeatureB"]);
+});
+
+test("detectDrift scopes by origin and ignores same-page duplicates", () => {
+  const tool = (origin: string, description: string) => ({
+    name: "search",
+    origin,
+    source: "imperative" as const,
+    description,
+    inputSchema: { type: "object", properties: {} },
+  });
+  const pages: PageAudit[] = [
+    { url: "https://a.test/1", status: "ok", contract: { version: 1, tools: [tool("https://a.test", "Main search")] } },
+    { url: "https://a.test/2", status: "ok", contract: { version: 1, tools: [tool("https://b.test", "Partner search v1")] } },
+    { url: "https://a.test/3", status: "ok", contract: { version: 1, tools: [tool("https://b.test", "Partner search v2")] } },
+  ];
+  const drift = detectDrift(pages);
+  expect(drift).toHaveLength(1);
+  expect(drift[0].tool).toBe("search");
+  expect(drift[0].pages).toEqual(["https://a.test/2", "https://a.test/3"]);
+
+  const singlePageDup: PageAudit[] = [
+    {
+      url: "https://a.test/dup",
+      status: "ok",
+      contract: { version: 1, tools: [tool("https://a.test", "First"), tool("https://a.test", "Second")] },
+    },
+  ];
+  expect(detectDrift(singlePageDup)).toEqual([]);
+});
+
+test("parseHeaders deduplicates case-insensitively and cli.ts can be imported safely", () => {
+  expect(parseHeaders(["Authorization: Bearer old", "authorization: Bearer new", "X-Test: 1"])).toEqual({
+    authorization: "Bearer new",
+    "X-Test": "1",
+  });
 });

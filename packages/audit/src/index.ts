@@ -110,9 +110,12 @@ async function auditPageAndLinks(page: Page, url: string, options: AuditOptions,
   let links: string[] = [];
   // The audit reads snapshots and makes its own calls; nothing here needs the in-page recorder.
   const webmcp = new WebMCP(page, undefined, { ...DEFAULT_OPTIONS, record: false });
-  await webmcp.install();
   try {
-    await page.goto(url, { waitUntil: "load" });
+    await webmcp.install();
+    const response = await page.goto(url, { waitUntil: "load" });
+    if (response && response.status() >= 400) {
+      throw new Error(`HTTP ${response.status()}${response.statusText() ? ` ${response.statusText()}` : ""}`);
+    }
     const settleMs = options.settleMs ?? 500;
     await page.waitForTimeout(settleMs);
     // Then require the tool list to hold still for as long again: on native Chrome an iframe's
@@ -143,16 +146,22 @@ async function auditPageAndLinks(page: Page, url: string, options: AuditOptions,
 }
 
 export function detectDrift(pages: PageAudit[]): AuditReport["drift"] {
-  const seen = new Map<string, Array<{ url: string; contract: ToolContract }>>();
+  const seen = new Map<string, Array<{ url: string; tool: string; contract: ToolContract }>>();
   for (const p of pages) {
     if (!p.contract) continue;
     for (const t of p.contract.tools) {
+      const key = `${t.origin}\0${t.name}`;
       const single: ToolContract = { version: 1, tools: [t] };
-      seen.set(t.name, [...(seen.get(t.name) ?? []), { url: p.url, contract: single }]);
+      let list = seen.get(key);
+      if (!list) {
+        list = [];
+        seen.set(key, list);
+      }
+      list.push({ url: p.url, tool: t.name, contract: single });
     }
   }
   const out: AuditReport["drift"] = [];
-  for (const [tool, entries] of seen) {
+  for (const entries of seen.values()) {
     if (entries.length < 2) continue;
     const first = entries[0];
     const changes = new Set<string>();
@@ -164,7 +173,7 @@ export function detectDrift(pages: PageAudit[]): AuditReport["drift"] {
         for (const c of diff) changes.add(c.detail);
       }
     }
-    if (changes.size) out.push({ tool, pages: [...pagesWithDrift], changes: [...changes] });
+    if (changes.size && pagesWithDrift.size >= 2) out.push({ tool: first.tool, pages: [...pagesWithDrift], changes: [...changes] });
   }
   return out;
 }
@@ -192,48 +201,108 @@ export function compareWithBaseline(pages: PageAudit[], baseline: Pick<AuditRepo
   return out;
 }
 
-const MAX_REDIRECT_HOPS = 10;
-
 /** WebMCP is behind a feature flag in Chromium; the audit turns it on in the browser it launches. */
 export const WEBMCP_ARGS = ["--enable-features=WebMCP"];
+
+/**
+ * Combine `WEBMCP_ARGS` with caller-supplied Chromium flags, merging any
+ * `--enable-features` values into a single flag because Chromium lets a later
+ * `--enable-features` override earlier ones.
+ */
+export function mergeChromiumArgs(extra: string[] = []): string[] {
+  const features = new Set<string>(["WebMCP"]);
+  const rest: string[] = [];
+  for (let i = 0; i < extra.length; i++) {
+    const arg = extra[i];
+    let list: string | undefined;
+    if (arg.startsWith("--enable-features=")) {
+      list = arg.slice("--enable-features=".length);
+    } else if (arg === "--enable-features" && i + 1 < extra.length) {
+      list = extra[++i];
+    }
+    if (list !== undefined) {
+      for (const f of list.split(",")) {
+        const trimmed = f.trim();
+        if (trimmed) features.add(trimmed);
+      }
+    } else {
+      rest.push(arg);
+    }
+  }
+  return [`--enable-features=${[...features].join(",")}`, ...rest];
+}
+
+const MAX_REDIRECT_HOPS = 10;
 
 /**
  * Send extra headers with every request to one origin and to no other. Not
  * `extraHTTPHeaders`, which goes to every origin the page touches, and not a
  * plain `route.continue({ headers })` either: Chromium carries the override
- * into the request's redirects, which may leave the origin. So the redirect
- * chain is followed here first, with the headers, up to the first hop that
- * leaves the origin; the browser is then sent to that hop directly and goes
- * without them. A document that stays on the origin is loaded by the browser
- * itself, which requests it a second time: a document fulfilled from the
- * response fetched here loses the tools of its cross-origin frames (the audit
- * suite fails on Chromium 156 without this). Anything else is served from the
- * response fetched here.
+ * into the request's redirects, which may leave the origin (and does not
+ * re-enter `context.route` for redirect hops). So the redirect chain is
+ * followed here first, with the headers, up to the first hop that leaves the
+ * origin; the browser is then sent to that hop directly and goes without them.
+ * A document that stays on the origin is loaded by the browser itself, which
+ * requests it a second time: a document fulfilled from the response fetched
+ * here loses the tools of its cross-origin frames (the audit suite fails on
+ * Chromium 156 without this). Anything else is served from the response
+ * fetched here.
  */
 async function sendHeadersToOrigin(context: BrowserContext, origin: string, headers: Record<string, string>): Promise<void> {
-  const isRedirect = (status: number) => status >= 300 && status < 400;
+  const isRedirect = (status: number) => status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+  // Playwright's request.headers() uses lowercase keys; normalize overrides to avoid duplicate headers.
+  const normalizedHeaders: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) normalizedHeaders[k.toLowerCase()] = v;
+
   await context.route(
     (url) => url.origin === origin,
     async (route) => {
       const request = route.request();
-      const withHeaders = { ...request.headers(), ...headers };
+      const withHeaders = { ...request.headers(), ...normalizedHeaders };
+      let response: Awaited<ReturnType<typeof route.fetch>> | undefined;
       try {
         let url = request.url();
-        let response = await route.fetch({ headers: withHeaders, maxRedirects: 0 });
+        let method = request.method();
+        let hopHeaders = withHeaders;
+        response = await route.fetch({ headers: hopHeaders, maxRedirects: 0 });
         for (let hop = 0; ; hop++) {
           const location = response.headers().location;
           if (!isRedirect(response.status()) || !location) break;
           const next = new URL(location, url);
-          if (next.origin !== origin || hop >= MAX_REDIRECT_HOPS) return route.fulfill({ status: response.status(), headers: { location: next.href } });
+          if (next.origin !== origin || hop >= MAX_REDIRECT_HOPS) {
+            const redirectHeaders: Record<string, string> = { ...response.headers(), location: next.href };
+            delete redirectHeaders["content-length"];
+            delete redirectHeaders["content-encoding"];
+            delete redirectHeaders["transfer-encoding"];
+            await route.fulfill({ status: response.status(), headers: redirectHeaders });
+            return;
+          }
+          const status = response.status();
+          const prev = response;
+          response = undefined;
+          await prev.dispose().catch(() => {});
           url = next.href;
-          response = await route.fetch({ url, headers: withHeaders, maxRedirects: 0 });
+          // RFC 9110: 303 (and 301/302 for POST) switches to GET without body.
+          if (status === 303 || ((status === 301 || status === 302) && method === "POST")) {
+            method = "GET";
+            const getHeaders = { ...hopHeaders };
+            delete getHeaders["content-length"];
+            delete getHeaders["content-type"];
+            hopHeaders = getHeaders;
+            response = await route.fetch({ url, method: "GET", postData: undefined, headers: hopHeaders, maxRedirects: 0 });
+          } else {
+            response = await route.fetch({ url, method, headers: hopHeaders, maxRedirects: 0 });
+          }
         }
         if (request.resourceType() === "document" && (request.method() === "GET" || request.method() === "HEAD")) {
-          return route.continue({ headers: withHeaders });
+          await route.continue({ headers: withHeaders });
+          return;
         }
-        return route.fulfill({ response });
+        await route.fulfill({ response });
       } catch {
-        return route.abort().catch(() => {});
+        await route.abort().catch(() => {});
+      } finally {
+        await response?.dispose().catch(() => {});
       }
     },
   );
@@ -241,33 +310,45 @@ async function sendHeadersToOrigin(context: BrowserContext, origin: string, head
 
 export async function audit(options: AuditOptions): Promise<AuditReport> {
   const maxPages = options.maxPages ?? 10;
+  // Validate the URL before launching Chromium so malformed URLs fail fast.
+  const startUrl = normalize(options.url);
+  const startOrigin = new URL(startUrl).origin;
   const ownBrowser = !options.browser;
-  const browser = options.browser ?? (await chromium.launch({ executablePath: options.executablePath, args: [...WEBMCP_ARGS, ...(options.args ?? [])] }));
+  const browser = options.browser ?? (await chromium.launch({ executablePath: options.executablePath, args: mergeChromiumArgs(options.args) }));
   const pages: PageAudit[] = [];
   let context: BrowserContext | undefined;
-  // Everything after the launch is inside the try, so a bad URL does not leave the browser running.
   try {
     context = await browser.newContext();
-    if (options.headers && Object.keys(options.headers).length) await sendHeadersToOrigin(context, new URL(options.url).origin, options.headers);
-    const queue = [normalize(options.url)];
+    if (options.headers && Object.keys(options.headers).length) await sendHeadersToOrigin(context, startOrigin, options.headers);
+    const queue = [startUrl];
     /** Every URL that has been queued, visited or not. */
     const known = new Set(queue);
     while (queue.length && pages.length < maxPages) {
       const url = queue.shift()!;
       const page = await context.newPage();
-      const { result, links } = await auditPageAndLinks(page, url, options, options.crawl !== false);
+      let result: PageAudit;
+      let links: string[];
+      try {
+        ({ result, links } = await auditPageAndLinks(page, url, options, options.crawl !== false));
+      } finally {
+        await page.close().catch(() => {});
+      }
       for (const link of links) {
         if (known.has(link)) continue;
         known.add(link);
         queue.push(link);
       }
-      await page.close();
       pages.push(result);
       options.onPage?.(result);
     }
   } finally {
-    await context?.close();
-    if (ownBrowser) await browser.close();
+    try {
+      await context?.close();
+    } catch {
+      // Do not skip closing our own browser or mask an error from the audit loop.
+    } finally {
+      if (ownBrowser) await browser.close().catch(() => {});
+    }
   }
   const drift = detectDrift(pages);
   const tools = [...new Set(pages.flatMap((p) => p.contract?.tools.map((t) => t.name) ?? []))].sort();
