@@ -271,4 +271,24 @@ test.describe("CodeMode and MCP server hardening", () => {
     await done;
     cm.dispose();
   });
+
+  test("MCP server does not hang on custom McpOutput with _write whose write() ignores callbacks", async () => {
+    const s = new FakeSession();
+    const cm = await CodeMode.create(s, { toolWaitMs: 50, firstToolWaitMs: 0 });
+    const input = new PassThrough();
+    const chunks: string[] = [];
+    const output = {
+      _write: () => {},
+      write(chunk: string) {
+        chunks.push(chunk);
+      },
+    };
+    const done = createMcpServer(cm, { input, output });
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) + "\n");
+    input.end();
+    await done;
+    expect(chunks.length).toBe(1);
+    expect(JSON.parse(chunks[0]!)).toEqual({ jsonrpc: "2.0", id: 1, result: {} });
+    cm.dispose();
+  });
 });

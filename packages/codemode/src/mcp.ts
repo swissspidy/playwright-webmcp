@@ -76,13 +76,13 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
   // Resolved here rather than imported, so the package loads where there is no `process` (in a browser).
   const input = options.input ?? (globalThis as any).process.stdin;
   const output = options.output ?? (globalThis as any).process.stdout;
+  const useWriteCallback = !options.output;
   let outputClosed = false;
   const outEvents = output as {
     on?: (e: string, l: () => void) => void;
     off?: (e: string, l: () => void) => void;
     destroyed?: boolean;
     writableEnded?: boolean;
-    _write?: unknown;
   };
   const pendingWrites = new Set<Promise<void>>();
   const pendingWriteResolvers = new Set<() => void>();
@@ -100,7 +100,7 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
     const line = JSON.stringify(msg) + "\n";
     let done: (() => void) | undefined;
     try {
-      if (typeof outEvents._write === "function") {
+      if (useWriteCallback) {
         const wp: Promise<void> = new Promise<void>((res) => {
           const finish = () => {
             pendingWriteResolvers.delete(finish);
@@ -230,6 +230,7 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
           await Promise.allSettled([...inflight]);
           await Promise.allSettled([...pendingWrites]);
         }
+        if (!useWriteCallback && outEvents.off) await new Promise((r) => setTimeout(r, 0));
         outEvents.off?.("error", onOutputClosed);
         outEvents.off?.("close", onOutputClosed);
         resolve();
