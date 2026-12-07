@@ -1,6 +1,6 @@
 {
   "name": "@swissspidy/webmcp-codemode",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Code mode for WebMCP: let a model write one script that calls a page's tools, in a sandbox that survives navigations and tool re-registration. Runs in Node or in a Chrome extension, on QuickJS or in a sandboxed worker, and drives Chromium through Playwright, Puppeteer, CDP, chrome.debugger or content scripts.",
   "keywords": [
     "webmcp",

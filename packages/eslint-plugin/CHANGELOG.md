@@ -1,5 +1,13 @@
 # @swissspidy/eslint-plugin-webmcp
 
+## 0.5.2
+
+### Patch Changes
+
+- [#125](https://github.com/swissspidy/playwright-webmcp/pull/125) [`2691e29`](https://github.com/swissspidy/playwright-webmcp/commit/2691e29340f8c16750e598b37547f1b4c8e996d8) Thanks [@swissspidy](https://github.com/swissspidy)! - Cache per-file tool discovery, definition sites, and tool snapshots across rules (avoiding ~23× repeated AST discovery and `new URL()` exceptions per file), and fix edge cases in JSX form extraction, `consequential-abort-signal`, `valid-event-name`, `navigation-consequential`, `no-interpolated-text`, mutation tracking, and `derived` settings merging.
+- Updated dependencies [[`ec22aa9`](https://github.com/swissspidy/playwright-webmcp/commit/ec22aa974bf24f34cba1a86058beb92574f36246)]:
+  - @swissspidy/webmcp-lint@0.5.2
+
 ## 0.5.1
 
 ### Patch Changes

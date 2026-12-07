@@ -1,5 +1,18 @@
 # @swissspidy/webmcp-audit
 
+## 0.5.2
+
+### Patch Changes
+
+- [#130](https://github.com/swissspidy/playwright-webmcp/pull/130) [`1b757c1`](https://github.com/swissspidy/playwright-webmcp/commit/1b757c169b511f13d0e2d7c5e42bb426a88bd969) Thanks [@swissspidy](https://github.com/swissspidy)! - Handle remaining audit and smoke edge cases: force HTTP 303 on cross-origin/hop-limit redirect handoff after a `POST`-to-`GET` rewrite, avoid swallowing following flags after a bare `--enable-features`, surface `context.close()` errors for caller-owned browsers in `audit()`, and include 0-case selected tools in `SmokeReport.skipped`.
+
+- [#124](https://github.com/swissspidy/playwright-webmcp/pull/124) [`f0014c3`](https://github.com/swissspidy/playwright-webmcp/commit/f0014c305d13210dd9c3dc4c925db07abf3dfa35) Thanks [@swissspidy](https://github.com/swissspidy)! - Harden `@swissspidy/webmcp-audit`: prevent browser/page leaks on teardown errors, report HTTP 4xx/5xx responses as failed pages, merge `--enable-features` flags without disabling WebMCP, simplify origin-scoped header forwarding across redirects, scope cross-page drift by origin, and make `cli.ts` safe to import.
+
+- [#131](https://github.com/swissspidy/playwright-webmcp/pull/131) [`4550862`](https://github.com/swissspidy/playwright-webmcp/commit/4550862aed62cd8038073a48b890ddca7f8da65b) Thanks [@swissspidy](https://github.com/swissspidy)! - Record tools excluded by explicit `smokeOptions.tools` filters in `excludedByTools` from `runSmoke()`, and use it in `@swissspidy/webmcp-audit`'s `renderMarkdown()` so empty smoke runs with explicit tool selection do not misattribute excluded tools to missing `readOnlyHint` or suggest `--all-tools`.
+- Updated dependencies [[`1b757c1`](https://github.com/swissspidy/playwright-webmcp/commit/1b757c169b511f13d0e2d7c5e42bb426a88bd969), [`ec22aa9`](https://github.com/swissspidy/playwright-webmcp/commit/ec22aa974bf24f34cba1a86058beb92574f36246), [`19aa0ed`](https://github.com/swissspidy/playwright-webmcp/commit/19aa0eda6c1575e4f995a39ad2e92da13f901031), [`4550862`](https://github.com/swissspidy/playwright-webmcp/commit/4550862aed62cd8038073a48b890ddca7f8da65b)]:
+  - @swissspidy/playwright-webmcp@0.5.2
+  - @swissspidy/webmcp-lint@0.5.2
+
 ## 0.5.1
 
 ### Patch Changes
