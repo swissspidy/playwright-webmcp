@@ -5,10 +5,10 @@
  * Playwright reporter writes.
  */
 import { parseArgs } from "node:util";
-import { enumProblem, findingsAtOrAbove, formatFindings, lint } from "./lint.js";
+import { SEVERITIES, enumProblem, findingsAtOrAbove, formatFindings, lint } from "./lint.js";
 import { UsageError } from "./usage.js";
 import { toGitHubAnnotations } from "./github.js";
-import { toSnapshot } from "./from-tools.js";
+import { isPageSnapshot, isToolsSchema, toSnapshot } from "./from-tools.js";
 import { rulesById } from "./rules/index.js";
 import type { LintOptions, Severity } from "./types.js";
 
@@ -42,8 +42,6 @@ export interface CliIo {
   readStdin: () => string;
 }
 
-const SEVERITIES: Severity[] = ["error", "warning", "info"];
-
 type RuleConfig = NonNullable<LintOptions["rules"]>[string];
 
 function parseRule(spec: string): [string, RuleConfig] {
@@ -63,13 +61,25 @@ function parseRule(spec: string): [string, RuleConfig] {
     /* not JSON: reported below */
   }
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-    for (const [option, value] of Object.entries(parsed)) {
+    const obj = parsed as Record<string, unknown>;
+    if (obj.severity !== undefined && (typeof obj.severity !== "string" || !SEVERITIES.includes(obj.severity as Severity))) {
+      throw new UsageError(`--rule ${id}: severity must be one of ${SEVERITIES.join(", ")}, got ${JSON.stringify(obj.severity)}`);
+    }
+    for (const [option, value] of Object.entries(obj)) {
       const problem = enumProblem(rulesById[id], option, value);
       if (problem) throw new UsageError(`--rule ${problem}`);
     }
-    return [id, parsed as Record<string, unknown>];
+    return [id, obj];
   }
   throw new UsageError(`--rule ${id}: expected on, off, error, warning, info or a JSON object, got ${JSON.stringify(raw)}`);
+}
+
+function mergeRuleConfig(prev: RuleConfig | undefined, next: RuleConfig): RuleConfig {
+  if (prev === undefined || next === false || prev === false) return next;
+  if (typeof prev === "string" && typeof next === "object") return { severity: prev, ...next };
+  if (typeof prev === "object" && typeof next === "string") return { ...prev, severity: next };
+  if (typeof prev === "object" && typeof next === "object") return { ...prev, ...next };
+  return next;
 }
 
 export function parseCliArgs(argv: string[]) {
@@ -102,7 +112,7 @@ export function parseCliArgs(argv: string[]) {
   const rules: Record<string, RuleConfig> = {};
   for (const spec of (values.rule as string[]) ?? []) {
     const [id, cfg] = parseRule(spec);
-    rules[id] = cfg;
+    rules[id] = mergeRuleConfig(rules[id], cfg);
   }
   return {
     help: Boolean(values.help),
@@ -114,6 +124,13 @@ export function parseCliArgs(argv: string[]) {
     url: values.url as string | undefined,
     rules,
   };
+}
+
+function rawToolsOf(parsed: unknown): unknown[] | undefined {
+  if (Array.isArray(parsed)) return parsed;
+  if (isPageSnapshot(parsed)) return parsed.tools;
+  if (isToolsSchema(parsed)) return parsed.tools;
+  return undefined;
 }
 
 export async function runLintCli(argv: string[], io: CliIo): Promise<number> {
@@ -131,14 +148,16 @@ export async function runLintCli(argv: string[], io: CliIo): Promise<number> {
     } catch (err) {
       throw new UsageError(`could not read ${args.file}: ${(err as Error).message}`);
     }
+    const rawTools = rawToolsOf(parsed);
+    if (rawTools && !rawTools.every((t) => t && typeof t === "object" && !Array.isArray(t) && typeof (t as { name?: unknown }).name === "string")) {
+      throw new UsageError(`${args.file}: every entry of "tools" must be an object with a name`);
+    }
     let snapshot;
     try {
       snapshot = toSnapshot(parsed as Parameters<typeof toSnapshot>[0], { url: args.url });
     } catch (err) {
       throw new UsageError(`${args.file}: ${(err as Error).message}`);
     }
-    if (!snapshot.tools.every((t) => t && typeof t === "object" && typeof t.name === "string"))
-      throw new UsageError(`${args.file}: every entry of "tools" must be an object with a name`);
     const result = lint(snapshot, { rules: args.rules, scope: args.scope });
     if (args.format === "json") io.stdout(JSON.stringify({ url: snapshot.url, ...result }, null, 2) + "\n");
     else if (args.format === "github") {

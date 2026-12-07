@@ -2,7 +2,7 @@ import { builtinRules } from "./rules/index.js";
 import { severityRank } from "./rules/helpers.js";
 import type { Finding, LintOptions, LintResult, PageSnapshot, Rule, Severity } from "./types.js";
 
-const SEVERITIES: Severity[] = ["error", "warning", "info"];
+export const SEVERITIES: Severity[] = ["error", "warning", "info"];
 
 export function lint(snapshot: PageSnapshot, options: LintOptions = {}): LintResult {
   const rules = [...builtinRules, ...(options.extraRules ?? [])];
@@ -16,10 +16,19 @@ export function lint(snapshot: PageSnapshot, options: LintOptions = {}): LintRes
     if (options.scope && options.scope !== "all" && (rule.scope ?? "page") !== options.scope) continue;
     let severity: Severity = rule.severity;
     let ruleOptions: Record<string, unknown> = { ...(rule.defaults ?? {}) };
-    if (typeof cfg === "string") severity = cfg;
-    else if (cfg && typeof cfg === "object") {
+    if (typeof cfg === "string") {
+      if (!SEVERITIES.includes(cfg as Severity)) {
+        throw new TypeError(`${rule.id}: severity must be one of ${SEVERITIES.join(", ")}, got ${JSON.stringify(cfg)}`);
+      }
+      severity = cfg as Severity;
+    } else if (cfg && typeof cfg === "object") {
       ruleOptions = { ...ruleOptions, ...cfg };
-      if (typeof cfg.severity === "string" && SEVERITIES.includes(cfg.severity as Severity)) severity = cfg.severity as Severity;
+      if (cfg.severity !== undefined) {
+        if (typeof cfg.severity !== "string" || !SEVERITIES.includes(cfg.severity as Severity)) {
+          throw new TypeError(`${rule.id}: severity must be one of ${SEVERITIES.join(", ")}, got ${JSON.stringify(cfg.severity)}`);
+        }
+        severity = cfg.severity as Severity;
+      }
     }
     for (const name of Object.keys(rule.enums ?? {})) {
       const problem = enumProblem(rule, name, ruleOptions[name]);

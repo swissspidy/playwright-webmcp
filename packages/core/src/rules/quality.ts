@@ -4,9 +4,21 @@
  * left to their defaults, and `exposedTo` entries written as URLs rather than
  * origins.
  */
+import { toolHints, type ToolHints } from "../annotations.js";
 import { namingStyle, type NamingStyle } from "./naming.js";
 import type { Finding } from "../types.js";
 import { defineRule, finding, forEachTool, opt } from "./helpers.js";
+
+const HINT_FIELD_MAP: Record<string, keyof ToolHints> = {
+  readOnlyHint: "readOnly",
+  readOnly: "readOnly",
+  consequentialHint: "consequential",
+  consequential: "consequential",
+  untrustedContentHint: "untrustedContent",
+  untrustedContent: "untrustedContent",
+  debugging: "debugging",
+  autosubmit: "autosubmit",
+};
 
 export const annotationsExplicit = defineRule({
   id: "annotations-explicit",
@@ -20,8 +32,13 @@ export const annotationsExplicit = defineRule({
     return forEachTool(ctx, (tool) => {
       if (tool.source === "declarative") return [];
       const annotations = (tool.annotations ?? {}) as Record<string, unknown>;
+      const hints = toolHints(tool.annotations);
       return fields
-        .filter((field) => typeof annotations[field] !== "boolean")
+        .filter((field) => {
+          const hintKey = HINT_FIELD_MAP[field];
+          if (hintKey) return typeof hints[hintKey] !== "boolean";
+          return typeof annotations[field] !== "boolean";
+        })
         .map((field) =>
           finding(annotationsExplicit, `Tool "${tool.name}" does not declare "${field}".`, {
             tool: tool.name,

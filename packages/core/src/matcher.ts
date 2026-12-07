@@ -38,8 +38,10 @@ function compilePattern(pattern: string): RegExp {
 }
 
 export function matchesConstraint(constraint: Constraint, actual: unknown): boolean {
-  if (constraint.$any !== undefined) {
-    return actual !== undefined;
+  if (constraint.$any === true) {
+    if (actual === undefined) return false;
+  } else if (constraint.$any === false) {
+    if (actual !== undefined) return false;
   }
   if (constraint.$type !== undefined && typeOf(actual) !== constraint.$type) return false;
   if (constraint.$pattern !== undefined) {
@@ -81,11 +83,19 @@ export function matchesArgument(expected: unknown, actual: unknown): boolean {
  */
 export function explainMismatch(expected: unknown, actual: unknown, path = ""): string[] {
   if (matchesArgument(expected, actual)) return [];
-  if (isConstraint(expected) || Array.isArray(expected) || expected === null || typeof expected !== "object") {
+  if (
+    isConstraint(expected) ||
+    Array.isArray(expected) ||
+    expected === null ||
+    typeof expected !== "object" ||
+    actual === null ||
+    typeof actual !== "object" ||
+    Array.isArray(actual)
+  ) {
     return [`${path || "$"}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`];
   }
   const out: string[] = [];
-  const actualObj = (actual ?? {}) as Record<string, unknown>;
+  const actualObj = actual as Record<string, unknown>;
   for (const [k, v] of Object.entries(expected as Record<string, unknown>)) {
     out.push(...explainMismatch(v, actualObj[k], path ? `${path}.${k}` : k));
   }

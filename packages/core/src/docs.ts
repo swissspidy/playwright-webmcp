@@ -3,6 +3,7 @@
  */
 import { toolHints } from "./annotations.js";
 import type { ToolContract } from "./contract.js";
+import { schemaProperties, schemaRequired } from "./rules/helpers.js";
 import type { RecordedCall } from "./types.js";
 
 export interface DocsOptions {
@@ -40,8 +41,8 @@ export function renderToolDocs(contract: ToolContract, options: DocsOptions = {}
     if (hints.debugging) meta.push("for debugging");
     if (hints.autosubmit) meta.push("auto-submits");
     lines.push(`_${meta.join(", ")}._`, "");
-    const props = (tool.inputSchema?.properties ?? {}) as Record<string, Record<string, unknown>>;
-    const required = new Set((tool.inputSchema?.required as string[] | undefined) ?? []);
+    const props = schemaProperties(tool.inputSchema);
+    const required = new Set(schemaRequired(tool.inputSchema));
     const names = Object.keys(props);
     if (names.length) {
       lines.push("| Parameter | Type | Required | Description |", "| --- | --- | --- | --- |");

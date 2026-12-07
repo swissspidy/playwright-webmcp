@@ -21,20 +21,91 @@ export function opt<T>(ctx: RuleContext, key: string, fallback: T): T {
  * The schema's `properties`, or nothing when it is not an object. The values are whatever the author
  * wrote: a property can be `null` or a string, so read its keys with `?.`.
  */
-export function schemaProperties(schema: JsonSchema | null): Record<string, JsonSchema> {
+export function schemaProperties(schema: JsonSchema | null | undefined): Record<string, JsonSchema> {
   const props = schema?.properties;
   if (!props || typeof props !== "object" || Array.isArray(props)) return {};
   return props as Record<string, JsonSchema>;
 }
 
-/** Depth-first walk over a JSON value, yielding (path, value). */
-export function* walk(value: unknown, path = ""): Generator<[string, unknown]> {
+/** The schema's string `required` entries, or empty when absent or malformed. */
+export function schemaRequired(schema: JsonSchema | null | undefined): string[] {
+  if (!Array.isArray(schema?.required)) return [];
+  return schema.required.filter((r): r is string => typeof r === "string");
+}
+
+/** Each property schema under `properties` and `items`, at any depth, with its JSON Pointer path. */
+export function* propertySchemas(
+  schema: JsonSchema | null | undefined,
+  base = "",
+  seen = new Set<object>(),
+): Generator<[string, string, JsonSchema | undefined]> {
+  if (!schema || typeof schema !== "object" || seen.has(schema)) return;
+  seen.add(schema);
+  for (const [name, prop] of Object.entries(schemaProperties(schema))) {
+    const path = `${base}/properties/${name}`;
+    const objProp = prop && typeof prop === "object" && !Array.isArray(prop) ? prop : undefined;
+    yield [name, path, objProp];
+    if (objProp) yield* propertySchemas(objProp, path, seen);
+  }
+  const items = schema.items;
+  if (items && typeof items === "object" && !Array.isArray(items)) {
+    yield* propertySchemas(items as JsonSchema, `${base}/items`, seen);
+  }
+  seen.delete(schema);
+}
+
+const SUBSCHEMA_MAP_KEYS = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"] as const;
+const SUBSCHEMA_ARRAY_KEYS = ["allOf", "anyOf", "oneOf", "prefixItems"] as const;
+const SUBSCHEMA_SINGLE_KEYS = ["items", "additionalProperties", "not", "if", "then", "else", "contains", "propertyNames"] as const;
+
+/**
+ * Semantic JSON Schema walk: yields `(path, subschema)` only for schema nodes,
+ * never yielding `properties` dictionaries themselves or literal values under
+ * `default`, `examples`, `enum`, or `const`.
+ */
+export function* walkSubschemas(schema: unknown, path = "", seen = new Set<object>()): Generator<[string, Record<string, unknown>]> {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema) || seen.has(schema)) return;
+  seen.add(schema);
+  const s = schema as Record<string, unknown>;
+  yield [path, s];
+  for (const key of SUBSCHEMA_MAP_KEYS) {
+    const map = s[key];
+    if (map && typeof map === "object" && !Array.isArray(map)) {
+      for (const [k, v] of Object.entries(map as Record<string, unknown>)) {
+        yield* walkSubschemas(v, `${path}/${key}/${k}`, seen);
+      }
+    }
+  }
+  for (const key of SUBSCHEMA_ARRAY_KEYS) {
+    const arr = s[key];
+    if (Array.isArray(arr)) {
+      for (let i = 0; i < arr.length; i++) yield* walkSubschemas(arr[i], `${path}/${key}/${i}`, seen);
+    }
+  }
+  for (const key of SUBSCHEMA_SINGLE_KEYS) {
+    const child = s[key];
+    if (Array.isArray(child) && key === "items") {
+      for (let i = 0; i < child.length; i++) yield* walkSubschemas(child[i], `${path}/items/${i}`, seen);
+    } else if (child && typeof child === "object" && !Array.isArray(child)) {
+      yield* walkSubschemas(child, `${path}/${key}`, seen);
+    }
+  }
+  seen.delete(schema);
+}
+
+/** Depth-first walk over a JSON value, yielding (path, value), guarded against cycles. */
+export function* walk(value: unknown, path = "", seen = new Set<object>()): Generator<[string, unknown]> {
+  if (value && typeof value === "object") {
+    if (seen.has(value)) return;
+    seen.add(value);
+  }
   yield [path, value];
   if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) yield* walk(value[i], `${path}/${i}`);
+    for (let i = 0; i < value.length; i++) yield* walk(value[i], `${path}/${i}`, seen);
   } else if (value && typeof value === "object") {
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) yield* walk(v, `${path}/${k}`);
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) yield* walk(v, `${path}/${k}`, seen);
   }
+  if (value && typeof value === "object") seen.delete(value);
 }
 
 export function severityRank(s: Severity): number {

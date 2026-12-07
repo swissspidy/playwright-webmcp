@@ -95,9 +95,30 @@ export function reconcileCalls(expected: ExpectedCallNode[] | null | undefined, 
   };
 
   // Returns the index after the last consumed call, or -1 on failure.
-  function matchOrdered(nodes: ExpectedCallNode[], from: number): number {
+  function matchOrdered(nodes: ExpectedCallNode[], from: number, index = 0): number {
     let cursor = from;
-    for (const node of nodes) {
+    for (let i = index; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (isFunctionCall(node) && node.optional) {
+        const snapshot = new Set(consumed);
+        const probLen = problems.length;
+        const next = matchNode(node, cursor);
+        if (next !== cursor) {
+          // Try continuing after consuming the optional call; if the remainder fails, backtrack and skip it.
+          trying++;
+          let tail: number;
+          try {
+            tail = matchOrdered(nodes, next, i + 1);
+          } finally {
+            trying--;
+          }
+          if (tail !== -1) return tail;
+          restore(snapshot);
+          problems.length = probLen;
+          continue;
+        }
+        continue;
+      }
       const next = matchNode(node, cursor);
       if (next === -1) return -1;
       cursor = next;
@@ -179,17 +200,25 @@ export function reconcileCalls(expected: ExpectedCallNode[] | null | undefined, 
     if ("ordered" in node) {
       if (probe) {
         const snapshot = new Set(consumed);
-        const r = matchOrdered(node.ordered, from);
-        restore(snapshot);
-        return r;
+        trying++;
+        try {
+          return matchOrdered(node.ordered, from);
+        } finally {
+          trying--;
+          restore(snapshot);
+        }
       }
       return matchOrdered(node.ordered, from);
     }
     if (probe) {
       const snapshot = new Set(consumed);
-      const r = matchUnordered(node.unordered, from);
-      restore(snapshot);
-      return r;
+      trying++;
+      try {
+        return matchUnordered(node.unordered, from);
+      } finally {
+        trying--;
+        restore(snapshot);
+      }
     }
     return matchUnordered(node.unordered, from);
   }

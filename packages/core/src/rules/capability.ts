@@ -34,7 +34,8 @@ const UNTRUSTED_SOURCE =
 const EGRESS_SINK = /\b(send|email|mail|post|publish|share|submit|upload|tweet|message|notify|invite|webhook|export|forward|sync)\b/i;
 
 function matches(tool: ToolSnapshot, re: RegExp): boolean {
-  return re.test(tool.name) || re.test(tool.description ?? "");
+  const normalizedName = tool.name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_.-]+/g, " ");
+  return re.test(normalizedName) || re.test(tool.description ?? "");
 }
 
 /**
@@ -61,8 +62,10 @@ export const capabilityTrifecta = defineRule({
   severity: "warning",
   defaults: { sources: UNTRUSTED_SOURCE.source, sinks: EGRESS_SINK.source, maxNamed: 3, requireDeclaration: true },
   check: (ctx) => {
-    const sourceRe = new RegExp(opt(ctx, "sources", UNTRUSTED_SOURCE.source), "i");
-    const sinkRe = new RegExp(opt(ctx, "sinks", EGRESS_SINK.source), "i");
+    const sourcePattern = opt(ctx, "sources", UNTRUSTED_SOURCE.source);
+    const sinkPattern = opt(ctx, "sinks", EGRESS_SINK.source);
+    const sourceRe = sourcePattern === UNTRUSTED_SOURCE.source ? UNTRUSTED_SOURCE : new RegExp(sourcePattern, "i");
+    const sinkRe = sinkPattern === EGRESS_SINK.source ? EGRESS_SINK : new RegExp(sinkPattern, "i");
     const maxNamed = opt(ctx, "maxNamed", 3);
     const requireDeclaration = opt(ctx, "requireDeclaration", true);
     const tools = ctx.snapshot.tools;

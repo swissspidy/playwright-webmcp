@@ -1,5 +1,4 @@
-import type { JsonSchema } from "../types.js";
-import { defineRule, finding, forEachTool, opt, schemaProperties } from "./helpers.js";
+import { defineRule, finding, forEachTool, opt, propertySchemas } from "./helpers.js";
 
 export const descriptionMissing = defineRule({
   id: "description-missing",
@@ -8,8 +7,8 @@ export const descriptionMissing = defineRule({
   severity: "error",
   check: (ctx) =>
     forEachTool(ctx, (tool) =>
-      // Declarative forms are covered by declarative-description.
-      tool.source === "declarative" || (tool.description && tool.description.trim())
+      // Declarative forms with DOM metadata are covered by declarative-description.
+      (tool.source === "declarative" && tool.declarative) || (tool.description && tool.description.trim())
         ? []
         : [finding(descriptionMissing, `Tool "${tool.name}" has no description.`, { tool: tool.name, frame: tool.frame })],
     ),
@@ -54,32 +53,19 @@ export const paramDescriptionMissing = defineRule({
   severity: "warning",
   check: (ctx) =>
     forEachTool(ctx, (tool) =>
-      Object.entries(schemaProperties(tool.inputSchema)).flatMap(([name, prop]) =>
+      [...propertySchemas(tool.inputSchema)].flatMap(([name, path, prop]) =>
         typeof prop?.description === "string" && prop.description.trim()
           ? []
           : [
               finding(paramDescriptionMissing, `Parameter "${name}" of "${tool.name}" has no description.`, {
                 tool: tool.name,
                 frame: tool.frame,
-                path: `/properties/${name}`,
+                path,
               }),
             ],
       ),
     ),
 });
-
-/** Each property schema under `properties` and `items`, at any depth, with its path. */
-function* propertySchemas(schema: JsonSchema | null, base = ""): Generator<[string, string, JsonSchema]> {
-  for (const [name, prop] of Object.entries(schemaProperties(schema))) {
-    if (!prop || typeof prop !== "object") continue;
-    const path = `${base}/properties/${name}`;
-    yield [name, path, prop];
-    yield* propertySchemas(prop, path);
-  }
-  // Read from the schema itself, so an array of arrays reaches the innermost items.
-  const items = schema?.items;
-  if (items && typeof items === "object" && !Array.isArray(items)) yield* propertySchemas(items as JsonSchema, `${base}/items`);
-}
 
 export const paramDescriptionLength = defineRule({
   id: "param-description-length",
@@ -91,7 +77,7 @@ export const paramDescriptionLength = defineRule({
     const max = opt(ctx, "max", 150);
     return forEachTool(ctx, (tool) =>
       [...propertySchemas(tool.inputSchema)].flatMap(([name, path, prop]) => {
-        const len = typeof prop.description === "string" ? prop.description.trim().length : 0;
+        const len = typeof prop?.description === "string" ? prop.description.trim().length : 0;
         return len > max
           ? [
               finding(paramDescriptionLength, `Description of parameter "${name}" of "${tool.name}" is ${len} characters; keep it under ${max}.`, {

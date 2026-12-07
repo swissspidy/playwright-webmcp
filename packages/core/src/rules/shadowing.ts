@@ -54,8 +54,7 @@ export function registrationOrigin(tool: ToolSnapshot): string | undefined {
   }
 }
 
-function where(tool: ToolSnapshot): string {
-  const script = registrationOrigin(tool);
+function where(tool: ToolSnapshot, script = registrationOrigin(tool)): string {
   const place = `frame ${tool.frame} (${tool.origin})`;
   return script && script !== tool.origin ? `${place}, registered from ${script}` : place;
 }
@@ -68,9 +67,8 @@ function where(tool: ToolSnapshot): string {
  * stack frame was available -- so one tool having provenance and the other not
  * is an absence of evidence, not evidence of a second script.
  */
-function crossesBoundary(a: ToolSnapshot, b: ToolSnapshot): boolean {
+function crossesBoundary(a: ToolSnapshot, scriptA: string | undefined, b: ToolSnapshot, scriptB: string | undefined): boolean {
   if (a.frame !== b.frame || a.origin !== b.origin) return true;
-  const [scriptA, scriptB] = [registrationOrigin(a), registrationOrigin(b)];
   return scriptA !== undefined && scriptB !== undefined && scriptA !== scriptB;
 }
 
@@ -83,24 +81,27 @@ export const toolShadowing = defineRule({
   defaults: { minLength: 4 },
   check: (ctx) => {
     const minLength = opt(ctx, "minLength", 4);
-    const tools = ctx.snapshot.tools;
+    const items = ctx.snapshot.tools.map((tool) => ({
+      tool,
+      form: confusableForm(tool.name),
+      script: registrationOrigin(tool),
+    }));
     const out: Finding[] = [];
-    for (let i = 0; i < tools.length; i++) {
-      for (let j = i + 1; j < tools.length; j++) {
-        const a = tools[i];
-        const b = tools[j];
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const a = items[i];
+        const b = items[j];
         // Identical names are duplicate-tool-name's finding, not this one.
-        if (a.name === b.name || !crossesBoundary(a, b)) continue;
-        const [fa, fb] = [confusableForm(a.name), confusableForm(b.name)];
-        const same = fa === fb;
+        if (a.tool.name === b.tool.name || !crossesBoundary(a.tool, a.script, b.tool, b.script)) continue;
+        const same = a.form === b.form;
         // A one-character difference between short names is usually just two
         // short names; between longer ones it is worth a second look.
-        if (!same && (!withinOneEdit(fa, fb) || Math.min(fa.length, fb.length) < minLength)) continue;
-        const how = same ? `differ only in case or separators (both read as "${fa}")` : "differ by a single character";
+        if (!same && (!withinOneEdit(a.form, b.form) || Math.min(a.form.length, b.form.length) < minLength)) continue;
+        const how = same ? `differ only in case or separators (both read as "${a.form}")` : "differ by a single character";
         out.push(
-          finding(toolShadowing, `"${a.name}" in ${where(a)} and "${b.name}" in ${where(b)} ${how}.`, {
-            tool: a.name,
-            frame: a.frame,
+          finding(toolShadowing, `"${a.tool.name}" in ${where(a.tool, a.script)} and "${b.tool.name}" in ${where(b.tool, b.script)} ${how}.`, {
+            tool: a.tool.name,
+            frame: a.tool.frame,
             help: "Name tools so the difference is legible, and treat a near-copy arriving from a frame or script you do not control as the thing it looks like.",
           }),
         );

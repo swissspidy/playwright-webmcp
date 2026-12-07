@@ -1,12 +1,12 @@
 import { detectInjection, scanValue } from "../injection.js";
 import type { Finding } from "../types.js";
-import { defineRule, finding, forEachTool, schemaProperties } from "./helpers.js";
+import { defineRule, finding, forEachTool } from "./helpers.js";
 
 /**
  * Every string a tool declares is read by every agent that visits the page,
- * not just the description: `title` is shown in tool pickers, and annotation
- * values are passed through to the model by clients that surface hints. All of
- * them are scanned.
+ * not just the description: `title` is shown in tool pickers, the entire
+ * `inputSchema` is passed to the model, and annotation values are passed
+ * through by clients that surface hints. All of them are scanned.
  */
 export const descriptionInjection = defineRule({
   id: "description-injection",
@@ -19,15 +19,16 @@ export const descriptionInjection = defineRule({
       const out: Finding[] = [];
       const texts: Array<[string, string]> = [["description", tool.description ?? ""]];
       if (typeof tool.title === "string") texts.push(["/title", tool.title]);
-      for (const [name, prop] of Object.entries(schemaProperties(tool.inputSchema))) {
-        if (typeof prop?.description === "string") texts.push([`/properties/${name}/description`, prop.description]);
+      for (const [path, text] of texts) {
+        for (const hit of detectInjection(text)) out.push(report(tool.name, tool.frame, path, hit));
+      }
+      // Scan the entire inputSchema recursively (nested properties, items, defaults, enums, titles).
+      for (const { path, hits } of scanValue(tool.inputSchema)) {
+        for (const hit of hits) out.push(report(tool.name, tool.frame, path, hit));
       }
       // Annotations are an open record; scan every string leaf under it.
       for (const { path, hits } of scanValue(tool.annotations)) {
         for (const hit of hits) out.push(report(tool.name, tool.frame, `/annotations${path === "/" ? "" : path}`, hit));
-      }
-      for (const [path, text] of texts) {
-        for (const hit of detectInjection(text)) out.push(report(tool.name, tool.frame, path, hit));
       }
       return out;
     }),
@@ -37,7 +38,8 @@ function label(path: string): string {
   if (path === "description") return "Description";
   if (path === "/title") return "Title";
   if (path.startsWith("/annotations")) return `Annotation at ${path}`;
-  return `Parameter description at ${path}`;
+  if (path.endsWith("/description")) return `Parameter description at ${path}`;
+  return `Input schema at ${path}`;
 }
 
 function report(tool: string, frame: number, path: string, hit: { kind: string; match: string }): Finding {

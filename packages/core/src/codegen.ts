@@ -30,15 +30,20 @@ export function toPlaywrightTest(options: CodegenOptions): string {
   const { name, url = "/", calls, prompt, argumentsMode = "exact", importFrom = "@swissspidy/playwright-webmcp" } = options;
   const lines: string[] = [];
   lines.push(`import { test, expect } from ${JSON.stringify(importFrom)};`, "");
-  const agentCalls = calls.filter((c) => c.via === "agent");
-  const directCalls = calls.filter((c) => c.via !== "agent");
-  lines.push(`test(${JSON.stringify(name)}, async ({ page, webmcp${prompt && agentCalls.length ? ", promptApi" : ""} }) => {`);
+  const firstAgentIdx = calls.findIndex((c) => c.via === "agent");
+  const hasPromptRun = Boolean(prompt && firstAgentIdx !== -1);
+  lines.push(`test(${JSON.stringify(name)}, async ({ page, webmcp${hasPromptRun ? ", promptApi" : ""} }) => {`);
   lines.push(`  await page.goto(${JSON.stringify(url)});`);
-  if (prompt && agentCalls.length) {
-    lines.push(`  const run = await promptApi.run(${JSON.stringify(prompt)});`);
-    lines.push(`  expect(run.status).toBe("ok");`);
-  }
-  for (const c of prompt ? directCalls : calls) {
+  let emittedPrompt = false;
+  for (const c of calls) {
+    if (hasPromptRun && c.via === "agent") {
+      if (!emittedPrompt) {
+        lines.push(`  const run = await promptApi.run(${JSON.stringify(prompt)});`);
+        lines.push(`  expect(run.status).toBe("ok");`);
+        emittedPrompt = true;
+      }
+      continue;
+    }
     const comment = c.via === "agent" ? " // originally made by the agent" : "";
     lines.push(`  await webmcp.call(${JSON.stringify(c.name)}, ${literal(c.args)});${comment}`);
   }

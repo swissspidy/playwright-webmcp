@@ -21,10 +21,17 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
     api: (api ? "native" : "none") as FrameSnapshot["api"],
   };
 
-  const declarativeByName = new Map<string, ReturnType<typeof describeForm>>();
+  const declarativeForms: Array<ReturnType<typeof describeForm>> = [];
+  const declarativeByName = new Map<string, Array<ReturnType<typeof describeForm>>>();
   document.querySelectorAll("form[toolname]").forEach((form) => {
     const info = describeForm(form as HTMLFormElement);
-    declarativeByName.set(info.name, info);
+    declarativeForms.push(info);
+    let list = declarativeByName.get(info.name);
+    if (!list) {
+      list = [];
+      declarativeByName.set(info.name, list);
+    }
+    list.push(info);
   });
 
   const tools: Omit<ToolSnapshot, "frame">[] = [];
@@ -45,15 +52,17 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
       frame.error = `getTools() failed: ${String((err as Error)?.message ?? err)}`;
     }
   }
-  const seen = new Set<string>();
+  const matchedForms = new Set<ReturnType<typeof describeForm>>();
   for (const t of listed) {
+    if (!t) continue;
     // Only report tools owned by this frame; parent/child tools are collected in their own frames.
     // getTools() lists other frames' tools too. Chrome 160 renamed the registering document's
     // `window` to `source` (null once that document is gone); Chrome 161 dropped `window`.
     // Without either (polyfills, older builds) the tool is taken as this frame's.
-    if (t && ("source" in t ? t.source !== window : "window" in t && t.window && t.window !== window)) continue;
-    const decl = declarativeByName.get(t.name);
-    seen.add(t.name);
+    if ("source" in t ? t.source !== window : "window" in t && t.window && t.window !== window) continue;
+    const declList = declarativeByName.get(t.name);
+    const decl = declList?.find((d) => !matchedForms.has(d)) ?? declList?.[0];
+    if (decl) matchedForms.add(decl);
     tools.push({
       name: String(t.name ?? ""),
       title: typeof t.title === "string" && t.title ? t.title : undefined,
@@ -68,10 +77,10 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
     });
   }
   // Declarative forms the API implementation did not surface (no API at all, or native support missing).
-  for (const [name, decl] of declarativeByName) {
-    if (seen.has(name)) continue;
+  for (const decl of declarativeForms) {
+    if (matchedForms.has(decl)) continue;
     tools.push({
-      name,
+      name: decl.name,
       description: decl.description,
       inputSchema: decl.schema,
       origin: location.origin,
@@ -118,7 +127,13 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
   }
 
   function hasLabel(el: Element): boolean {
-    if (el.getAttribute("aria-label") || el.getAttribute("aria-labelledby")) return true;
+    const aria = el.getAttribute("aria-label");
+    if (aria?.trim()) return true;
+    const labelledBy = el.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      const hasTarget = labelledBy.split(/\s+/).some((id) => Boolean(id && document.getElementById(id)?.textContent?.trim()));
+      if (hasTarget) return true;
+    }
     if (el.closest("label")) return true;
     const id = el.getAttribute("id");
     if (id && document.querySelector(`label[for="${CSS.escape(id)}"]`)) return true;
@@ -130,26 +145,53 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
     const description = form.getAttribute("tooldescription") ?? "";
     const fields: DeclarativeField[] = [];
     const properties: Record<string, Record<string, unknown>> = {};
-    const required: string[] = [];
+    const requiredSet = new Set<string>();
     const elements = Array.from(form.elements) as Element[];
     for (const el of elements) {
       const tag = el.tagName.toLowerCase();
       const fieldName = el.getAttribute("name");
       if (!fieldName) continue;
       const type = tag === "input" ? (el.getAttribute("type") ?? "text").toLowerCase() : tag;
-      if (type === "submit" || type === "button" || type === "reset" || type === "hidden" || tag === "button" || tag === "fieldset") continue;
+      if (type === "submit" || type === "button" || type === "reset" || type === "hidden" || type === "image" || tag === "button" || tag === "fieldset")
+        continue;
       const paramDescription = el.getAttribute("toolparamdescription") ?? undefined;
       const autocomplete = el.getAttribute("autocomplete") ?? undefined;
       const selectOptions = tag === "select" ? Array.from((el as HTMLSelectElement).options) : undefined;
       const options = selectOptions?.map((o) => o.value);
       const isRequired = el.hasAttribute("required");
-      fields.push({ name: fieldName, type, required: isRequired, hasLabel: hasLabel(el), paramDescription, autocomplete, options });
+      const labelled = hasLabel(el);
+      const fieldDescription = paramDescription ?? labelText(el);
+      if (type === "radio") {
+        const value = el.getAttribute("value") ?? "on";
+        const group = fields.find((f) => f.name === fieldName && f.type === "radio");
+        if (group) {
+          group.hasLabel &&= labelled;
+          group.paramDescription ??= paramDescription;
+          if (isRequired) {
+            group.required = true;
+            requiredSet.add(fieldName);
+          }
+          group.options = [...(group.options ?? []), value];
+          const prop = properties[fieldName];
+          if (prop) {
+            if (fieldDescription && !prop.description) prop.description = fieldDescription;
+            prop.enum = group.options;
+          }
+          continue;
+        }
+        fields.push({ name: fieldName, type, required: isRequired, hasLabel: labelled, paramDescription, autocomplete, options: [value] });
+        const prop: Record<string, unknown> = { type: "string", enum: [value] };
+        if (fieldDescription) prop.description = fieldDescription;
+        properties[fieldName] = prop;
+        if (isRequired) requiredSet.add(fieldName);
+        continue;
+      }
+      fields.push({ name: fieldName, type, required: isRequired, hasLabel: labelled, paramDescription, autocomplete, options });
       const prop: Record<string, unknown> = {};
       if (type === "number" || type === "range") prop.type = "number";
       else if (type === "checkbox") prop.type = "boolean";
       else prop.type = "string";
-      const description = paramDescription ?? labelText(el);
-      if (description) prop.description = description;
+      if (fieldDescription) prop.description = fieldDescription;
       if (selectOptions && options) {
         // Chrome derives one const per option, titled with the option label, plus the enum.
         prop.anyOf = selectOptions.map((o) => ({ type: "string", const: o.value, title: o.label || o.textContent || o.value }));
@@ -158,12 +200,13 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
       const min = el.getAttribute("min");
       const max = el.getAttribute("max");
       const pattern = el.getAttribute("pattern");
-      if (min !== null && prop.type === "number") prop.minimum = Number(min);
-      if (max !== null && prop.type === "number") prop.maximum = Number(max);
+      if (min !== null && min.trim() !== "" && Number.isFinite(Number(min)) && prop.type === "number") prop.minimum = Number(min);
+      if (max !== null && max.trim() !== "" && Number.isFinite(Number(max)) && prop.type === "number") prop.maximum = Number(max);
       if (pattern) prop.pattern = pattern;
       properties[fieldName] = prop;
-      if (isRequired) required.push(fieldName);
+      if (isRequired) requiredSet.add(fieldName);
     }
+    const required = [...requiredSet];
     const schema: Record<string, unknown> = { type: "object", properties };
     if (required.length) schema.required = required;
     const id = form.getAttribute("id");

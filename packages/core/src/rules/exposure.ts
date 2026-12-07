@@ -12,7 +12,7 @@
  */
 import { defineRule, finding } from "./helpers.js";
 
-const LOCAL_HOST = /^(localhost|[a-z0-9-]+\.localhost|127\.0\.0\.1|\[::1\])$/i;
+const LOCAL_HOST = /^(?:(?:[a-z0-9-]+\.)*localhost\.?|127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}|\[::1\])$/i;
 
 /** Whether a parsed URL's origin is potentially trustworthy in the sense of the Secure Contexts specification. */
 export function isPotentiallyTrustworthy(url: URL): boolean {

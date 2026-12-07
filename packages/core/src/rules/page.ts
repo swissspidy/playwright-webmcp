@@ -1,4 +1,4 @@
-import { lexicalSimilarity, type SimilarityFn } from "../similarity.js";
+import { cosineWithNorms, lexicalSimilarity, termVector, vectorNorm, type SimilarityFn } from "../similarity.js";
 import { defineRule, finding, opt } from "./helpers.js";
 
 export const duplicateToolName = defineRule({
@@ -8,7 +8,14 @@ export const duplicateToolName = defineRule({
   severity: "error",
   check: (ctx) => {
     const seen = new Map<string, number[]>();
-    ctx.snapshot.tools.forEach((t, i) => seen.set(t.name, [...(seen.get(t.name) ?? []), i]));
+    ctx.snapshot.tools.forEach((t, i) => {
+      let list = seen.get(t.name);
+      if (!list) {
+        list = [];
+        seen.set(t.name, list);
+      }
+      list.push(i);
+    });
     return [...seen.entries()]
       .filter(([, idx]) => idx.length > 1)
       .map(([name, idx]) => {
@@ -29,10 +36,20 @@ export const similarDescriptions = defineRule({
     const threshold = opt(ctx, "threshold", 0.7);
     const similarity = opt<SimilarityFn>(ctx, "similarity", lexicalSimilarity);
     const tools = ctx.snapshot.tools.filter((t) => t.description?.trim());
+    // Precompute unigram/bigram vectors once in O(N) instead of O(N^2) when using the default lexical scorer.
+    const precomputed =
+      similarity === lexicalSimilarity
+        ? tools.map((t) => {
+            const vec = termVector(t.description);
+            return { vec, norm: vectorNorm(vec) };
+          })
+        : undefined;
     const out = [];
     for (let i = 0; i < tools.length; i++) {
       for (let j = i + 1; j < tools.length; j++) {
-        const score = similarity(tools[i].description, tools[j].description);
+        const score = precomputed
+          ? cosineWithNorms(precomputed[i].vec, precomputed[i].norm, precomputed[j].vec, precomputed[j].norm)
+          : similarity(tools[i].description, tools[j].description);
         if (score >= threshold)
           out.push(
             finding(similarDescriptions, `"${tools[i].name}" and "${tools[j].name}" have near-identical descriptions (similarity ${score.toFixed(2)}).`, {

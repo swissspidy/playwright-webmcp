@@ -27,6 +27,10 @@ function firstType(schema: JsonSchema): string | undefined {
   return typeof t === "string" ? t : undefined;
 }
 
+/** Longest string/array a sample or boundary case builds; larger bounds are capped or skipped. */
+const MAX_BOUNDARY_LENGTH = 100_000;
+const MAX_SAMPLE_ITEMS = 100;
+
 function sampleString(schema: JsonSchema, name: string): string {
   if (typeof schema.default === "string") return schema.default;
   if (Array.isArray(schema.examples) && typeof schema.examples[0] === "string") return schema.examples[0];
@@ -37,19 +41,38 @@ function sampleString(schema: JsonSchema, name: string): string {
   if (format === "date-time") return "2026-01-15T10:00:00Z";
   if (format === "uuid") return "123e4567-e89b-12d3-a456-426614174000";
   let value = /id$/i.test(name) ? "1" : "example";
-  const min = typeof schema.minLength === "number" ? schema.minLength : 0;
-  while (value.length < min) value += "x";
-  const max = typeof schema.maxLength === "number" ? schema.maxLength : Infinity;
+  const rawMin = typeof schema.minLength === "number" && Number.isFinite(schema.minLength) ? Math.max(0, Math.floor(schema.minLength)) : 0;
+  const min = Math.min(rawMin, MAX_BOUNDARY_LENGTH);
+  if (value.length < min) value += "x".repeat(min - value.length);
+  const max = typeof schema.maxLength === "number" && Number.isFinite(schema.maxLength) ? Math.max(0, Math.floor(schema.maxLength)) : Infinity;
   if (value.length > max) value = value.slice(0, max);
   return value;
 }
 
-function sampleNumber(schema: JsonSchema): number {
+function sampleNumber(schema: JsonSchema, integer: boolean): number {
   if (typeof schema.default === "number") return schema.default;
-  const min = typeof schema.minimum === "number" ? schema.minimum : typeof schema.exclusiveMinimum === "number" ? schema.exclusiveMinimum + 1 : undefined;
-  const max = typeof schema.maximum === "number" ? schema.maximum : typeof schema.exclusiveMaximum === "number" ? schema.exclusiveMaximum - 1 : undefined;
-  if (min !== undefined) return min;
-  if (max !== undefined) return Math.min(max, 1);
+  const hasMin = typeof schema.minimum === "number";
+  const hasExMin = typeof schema.exclusiveMinimum === "number";
+  const hasMax = typeof schema.maximum === "number";
+  const hasExMax = typeof schema.exclusiveMaximum === "number";
+  const lo = hasMin ? (schema.minimum as number) : hasExMin ? (schema.exclusiveMinimum as number) : undefined;
+  const hi = hasMax ? (schema.maximum as number) : hasExMax ? (schema.exclusiveMaximum as number) : undefined;
+  const roundUp = (n: number) => (integer ? Math.ceil(n) : n);
+  const roundDown = (n: number) => (integer ? Math.floor(n) : n);
+  if (lo !== undefined && hi !== undefined) {
+    if (hasMin && !hasExMin) return roundUp(lo);
+    if (hasExMin) {
+      const candidate = integer ? Math.floor(lo) + 1 : lo + 1;
+      const underHi = hasExMax ? candidate < hi : candidate <= hi;
+      if (underHi) return candidate;
+      const mid = (lo + hi) / 2;
+      return integer ? Math.ceil(mid) : mid;
+    }
+  }
+  if (hasMin) return roundUp(schema.minimum as number);
+  if (hasExMin) return integer ? Math.floor(schema.exclusiveMinimum as number) + 1 : (schema.exclusiveMinimum as number) + 1;
+  if (hasMax) return Math.min(roundDown(schema.maximum as number), 1);
+  if (hasExMax) return Math.min(integer ? Math.ceil(schema.exclusiveMaximum as number) - 1 : (schema.exclusiveMaximum as number) - 1, 1);
   return 1;
 }
 
@@ -62,17 +85,22 @@ export function sampleValue(schema: JsonSchema | undefined, name = ""): unknown 
     case "string":
       return sampleString(schema, name);
     case "number":
+      return sampleNumber(schema, false);
     case "integer":
-      return sampleNumber(schema);
+      return sampleNumber(schema, true);
     case "boolean":
       return typeof schema.default === "boolean" ? schema.default : true;
     case "array": {
       const items = (schema.items && typeof schema.items === "object" && !Array.isArray(schema.items) ? schema.items : undefined) as JsonSchema | undefined;
-      const minItems = typeof schema.minItems === "number" ? schema.minItems : 1;
-      return Array.from({ length: Math.max(1, minItems) }, () => sampleValue(items, name));
+      const rawMin = typeof schema.minItems === "number" && Number.isFinite(schema.minItems) ? Math.floor(schema.minItems) : 1;
+      const count = Math.min(Math.max(1, rawMin), MAX_SAMPLE_ITEMS);
+      return Array.from({ length: count }, () => sampleValue(items, name));
     }
     case "object": {
-      const props = (schema.properties ?? {}) as Record<string, JsonSchema>;
+      const props = (schema.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties) ? schema.properties : {}) as Record<
+        string,
+        JsonSchema
+      >;
       const required = new Set(Array.isArray(schema.required) ? (schema.required as string[]) : []);
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(props)) if (required.has(k)) out[k] = sampleValue(v, k);
@@ -84,9 +112,6 @@ export function sampleValue(schema: JsonSchema | undefined, name = ""): unknown 
       return "example";
   }
 }
-
-/** Longest string a boundary case builds; a larger maxLength is not exercised. */
-const MAX_BOUNDARY_LENGTH = 100_000;
 
 /** A value of none of the types the property declares, or NO_WRONG_TYPE when it declares none or accepts them all. */
 const NO_WRONG_TYPE = Symbol("no wrong type");
@@ -112,7 +137,7 @@ export function generateArguments(schema: JsonSchema | null | undefined, options
   // A property that is not a schema (null, a string) has nothing to derive a value from.
   const declared = schema?.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties) ? schema.properties : {};
   const props = Object.fromEntries(Object.entries(declared).filter(([, v]) => v && typeof v === "object" && !Array.isArray(v))) as Record<string, JsonSchema>;
-  const required = Array.isArray(schema?.required) ? (schema!.required as string[]).filter((r) => r in props) : [];
+  const required = Array.isArray(schema?.required) ? (schema!.required as string[]).filter((r) => Object.hasOwn(props, r)) : [];
   const out: GeneratedArguments[] = [];
 
   const minimal: Record<string, unknown> = {};
@@ -130,17 +155,20 @@ export function generateArguments(schema: JsonSchema | null | undefined, options
       if (typeof v.minimum === "number") boundary.push({ kind: "boundary", label: `${k} at minimum`, args: { ...minimal, [k]: v.minimum } });
       if (typeof v.maximum === "number") boundary.push({ kind: "boundary", label: `${k} at maximum`, args: { ...minimal, [k]: v.maximum } });
     }
-    if (type === "string" && typeof v.maxLength === "number" && v.maxLength >= 0 && v.maxLength <= MAX_BOUNDARY_LENGTH) {
+    const constrainedString = Array.isArray(v.enum) || typeof v.pattern === "string" || typeof v.format === "string" || v.const !== undefined;
+    if (type === "string" && !constrainedString && typeof v.maxLength === "number" && v.maxLength >= 0 && v.maxLength <= MAX_BOUNDARY_LENGTH) {
       boundary.push({ kind: "boundary", label: `${k} at maxLength`, args: { ...minimal, [k]: "x".repeat(v.maxLength) } });
     }
     // An empty string is a boundary only where the schema allows one.
-    if (type === "string" && !("maxLength" in v) && !Array.isArray(v.enum) && !(typeof v.minLength === "number" && v.minLength > 0)) {
+    if (type === "string" && !("maxLength" in v) && !constrainedString && !(typeof v.minLength === "number" && v.minLength > 0)) {
       boundary.push({ kind: "boundary", label: `${k} empty string`, args: { ...minimal, [k]: "" } });
     }
     if (Array.isArray(v.enum)) {
       for (const e of v.enum.slice(1, 4)) boundary.push({ kind: "boundary", label: `${k} = ${JSON.stringify(e)}`, args: { ...minimal, [k]: e } });
     }
-    if (type === "array") boundary.push({ kind: "boundary", label: `${k} empty array`, args: { ...minimal, [k]: [] } });
+    if (type === "array" && !(typeof v.minItems === "number" && v.minItems > 0)) {
+      boundary.push({ kind: "boundary", label: `${k} empty array`, args: { ...minimal, [k]: [] } });
+    }
   }
   out.push(...boundary.slice(0, maxBoundary));
 

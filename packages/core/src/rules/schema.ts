@@ -1,5 +1,5 @@
 import type { Finding } from "../types.js";
-import { defineRule, finding, forEachTool, opt, schemaProperties, walk } from "./helpers.js";
+import { defineRule, finding, forEachTool, opt, propertySchemas, schemaProperties, walk, walkSubschemas } from "./helpers.js";
 
 export const schemaShape = defineRule({
   id: "schema-shape",
@@ -21,10 +21,10 @@ export const schemaShape = defineRule({
             path: "/type",
           }),
         );
-      const props = (s.properties && typeof s.properties === "object" ? s.properties : {}) as Record<string, unknown>;
+      const props = schemaProperties(s);
       if (Array.isArray(s.required)) {
         for (const r of s.required) {
-          if (typeof r !== "string" || !(r in props))
+          if (typeof r !== "string" || !Object.hasOwn(props, r))
             out.push(
               finding(schemaShape, `"${String(r)}" is listed as required in "${tool.name}" but is not a property.`, {
                 tool: tool.name,
@@ -100,9 +100,8 @@ export const schemaKeywords = defineRule({
       const out: Finding[] = [];
       // Declarative schemas are derived by the browser (Chrome emits anyOf/const for <select>); the author cannot change them.
       if (tool.source === "declarative") return out;
-      for (const [path, value] of walk(tool.inputSchema)) {
-        if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-        for (const k of Object.keys(value as object)) {
+      for (const [path, subschema] of walkSubschemas(tool.inputSchema)) {
+        for (const k of Object.keys(subschema)) {
           if (keywords.has(k))
             out.push(
               finding(schemaKeywords, `inputSchema of "${tool.name}" uses "${k}" at ${path || "/"}.`, {
@@ -129,18 +128,23 @@ export const sensitiveParams = defineRule({
   severity: "warning",
   defaults: { pattern: SENSITIVE_RE.source },
   check: (ctx) => {
-    const re = new RegExp(opt(ctx, "pattern", SENSITIVE_RE.source), "i");
+    const pattern = opt(ctx, "pattern", SENSITIVE_RE.source);
+    const re = pattern === SENSITIVE_RE.source ? SENSITIVE_RE : new RegExp(pattern, "i");
     return forEachTool(ctx, (tool) => {
-      return Object.keys(schemaProperties(tool.inputSchema))
-        .filter((name) => re.test(name))
-        .map((name) =>
-          finding(sensitiveParams, `Parameter "${name}" of "${tool.name}" looks like sensitive data.`, {
-            tool: tool.name,
-            frame: tool.frame,
-            path: `/properties/${name}`,
-            help: "The WebMCP privacy questionnaire flags non-minimal data requests; let the user enter this in the page.",
-          }),
-        );
+      const out: Finding[] = [];
+      for (const [name, path] of propertySchemas(tool.inputSchema)) {
+        if (re.test(name)) {
+          out.push(
+            finding(sensitiveParams, `Parameter "${name}" of "${tool.name}" looks like sensitive data.`, {
+              tool: tool.name,
+              frame: tool.frame,
+              path,
+              help: "The WebMCP privacy questionnaire flags non-minimal data requests; let the user enter this in the page.",
+            }),
+          );
+        }
+      }
+      return out;
     });
   },
 });

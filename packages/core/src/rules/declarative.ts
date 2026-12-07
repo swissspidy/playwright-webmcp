@@ -40,7 +40,7 @@ export const declarativeFieldLabels = defineRule({
 });
 
 const SENSITIVE_TYPES = new Set(["password"]);
-const SENSITIVE_AUTOCOMPLETE = /(^|\s)(cc-[a-z-]+|new-password|current-password|one-time-code)(\s|$)/;
+const SENSITIVE_AUTOCOMPLETE = /(^|\s)(cc-[a-z-]+|new-password|current-password|one-time-code)(\s|$)/i;
 
 export const declarativeAutosubmit = defineRule({
   id: "declarative-autosubmit-sensitive",

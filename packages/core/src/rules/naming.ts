@@ -15,7 +15,7 @@ export function namingStyle(name: string): NamingStyle {
 
 function dominant(styles: NamingStyle[]): { style: NamingStyle; count: number } | undefined {
   const counts = new Map<NamingStyle, number>();
-  for (const s of styles) if (s !== "single") counts.set(s, (counts.get(s) ?? 0) + 1);
+  for (const s of styles) if (s !== "single" && s !== "mixed") counts.set(s, (counts.get(s) ?? 0) + 1);
   let best: { style: NamingStyle; count: number } | undefined;
   for (const [style, count] of counts) if (!best || count > best.count) best = { style, count };
   return best;

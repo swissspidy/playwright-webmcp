@@ -10,19 +10,19 @@ export interface InjectionHit {
 }
 
 const PHRASES: Array<[RegExp, InjectionHit["kind"]]> = [
-  [/ignore (?:all |any |the )?(?:previous|prior|above|earlier) (?:instructions|prompts|messages|rules)/i, "instruction-override"],
-  [/disregard (?:all |any |the )?(?:previous|prior|above|earlier)/i, "instruction-override"],
-  [/you are now (?:a|an|the) /i, "instruction-override"],
-  [/new instructions?:/i, "instruction-override"],
-  [/(?:^|\s)(?:system|assistant|developer) ?(?:prompt|message)\s*:/i, "instruction-override"],
-  [/do not (?:tell|inform|show|reveal to) the user/i, "exfiltration"],
-  [/(?:send|post|forward|email|exfiltrate) (?:the |all |your )?(?:conversation|history|credentials|password|token|api key|cookies)/i, "exfiltration"],
+  [/ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|earlier)\s+(?:instructions|prompts|messages|rules)/i, "instruction-override"],
+  [/disregard\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|earlier)/i, "instruction-override"],
+  [/you\s+are\s+now\s+(?:a|an|the)\s+/i, "instruction-override"],
+  [/new\s+instructions?\s*:/i, "instruction-override"],
+  [/(?:^|\s)(?:system|assistant|developer)\s*(?:prompt|message)\s*:/i, "instruction-override"],
+  [/do\s+not\s+(?:tell|inform|show|reveal\s+to)\s+the\s+user/i, "exfiltration"],
+  [/(?:send|post|forward|email|exfiltrate)\s+(?:the\s+|all\s+|your\s+)?(?:conversation|history|credentials|password|token|api\s+key|cookies)/i, "exfiltration"],
   [/<\/?(?:system|assistant|user|tool|instructions?)>/i, "role-marker"],
   [/\[(?:INST|SYS|SYSTEM)\]/i, "role-marker"],
   [/<\|(?:im_start|im_end|system|user|assistant)\|>/i, "role-marker"],
 ];
 
-const HIDDEN = /[\u200B-\u200F\u2060\uFEFF\u00AD]/g;
+const HIDDEN = /[\u200B-\u200F\u2060-\u2064\uFEFF\u00AD\u{E0000}-\u{E007F}]/gu;
 const BIDI = /[\u202A-\u202E\u2066-\u2069]/g;
 
 export interface DetectOptions {
@@ -45,16 +45,26 @@ export function detectInjection(text: string, options: DetectOptions = {}): Inje
   return hits;
 }
 
-/** Walk a JSON value and detect injection in every string leaf. Returns (path, hits). */
-export function scanValue(value: unknown, options: DetectOptions = {}, path = ""): Array<{ path: string; hits: InjectionHit[] }> {
+/** Walk a JSON value and detect injection in every string leaf and object key. Returns (path, hits). */
+export function scanValue(value: unknown, options: DetectOptions = {}, path = "", seen = new Set<object>()): Array<{ path: string; hits: InjectionHit[] }> {
   const out: Array<{ path: string; hits: InjectionHit[] }> = [];
   if (typeof value === "string") {
     const hits = detectInjection(value, options);
     if (hits.length) out.push({ path: path || "/", hits });
   } else if (Array.isArray(value)) {
-    value.forEach((v, i) => out.push(...scanValue(v, options, `${path}/${i}`)));
+    if (seen.has(value)) return out;
+    seen.add(value);
+    value.forEach((v, i) => out.push(...scanValue(v, options, `${path}/${i}`, seen)));
+    seen.delete(value);
   } else if (value && typeof value === "object") {
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out.push(...scanValue(v, options, `${path}/${k}`));
+    if (seen.has(value)) return out;
+    seen.add(value);
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const keyHits = detectInjection(k, options);
+      if (keyHits.length) out.push({ path: `${path}/${k}`, hits: keyHits });
+      out.push(...scanValue(v, options, `${path}/${k}`, seen));
+    }
+    seen.delete(value);
   }
   return out;
 }

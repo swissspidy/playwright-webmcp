@@ -47,15 +47,6 @@ export function functionCallOutcome(expected: EvalFunctionCall, actual: ActualCa
   return "pass";
 }
 
-function countRequired(nodes: ExpectedCallNode[]): number {
-  return nodes.reduce((n, node) => {
-    if (isUnordered(node)) return n + countRequired(node.unordered);
-    if (isOrdered(node)) return n + countRequired(node.ordered);
-    if (isFunctionCall(node) && node.optional) return n;
-    return n + 1;
-  }, 0);
-}
-
 function matchSimpleUnordered(nodes: EvalFunctionCall[], executions: ActualCall[], start: number): MatchResult {
   const poolSize = Math.max(0, Math.min(nodes.length, executions.length - start));
   const adjacency = nodes.map((expected) => {
@@ -76,7 +67,9 @@ function matchSimpleUnordered(nodes: EvalFunctionCall[], executions: ActualCall[
     }
     return false;
   };
-  for (let i = 0; i < nodes.length; i++) augment(i, Array(poolSize).fill(false));
+  // Match required nodes before optional ones so an optional entry cannot claim the sole matching execution.
+  for (let i = 0; i < nodes.length; i++) if (!nodes[i].optional) augment(i, Array(poolSize).fill(false));
+  for (let i = 0; i < nodes.length; i++) if (nodes[i].optional) augment(i, Array(poolSize).fill(false));
 
   const matchedExpected = new Set(executionToExpected.filter((i) => i !== -1));
   let required = 0;
@@ -108,16 +101,13 @@ interface NestedBest {
 }
 
 /**
- * The CLI enumerates every ordering of the group's entries and keeps the
- * first one with the most passing rows. Enumerating orderings is factorial,
- * so this memoises on (set of entries already placed, actual calls consumed
- * so far): the best completion from that state does not depend on the order
- * the placed entries were tried in. Iterating entries in index order and
- * only replacing a candidate on a strictly higher pass count keeps the CLI's
- * tie-break, the lexicographically first optimal ordering.
+ * Memoises over `(set of entries already placed, actual calls consumed so far)`.
+ * A completely passing ordering always outranks a failing one with the same pass
+ * count; ties keep the lexicographically first optimal ordering.
  */
-function matchNestedUnordered(nodes: ExpectedCallNode[], executions: ActualCall[], start: number, fallbackConsumed: number): MatchResult {
+function matchNestedUnordered(nodes: ExpectedCallNode[], executions: ActualCall[], start: number): MatchResult {
   const n = nodes.length;
+  if (n === 0) return { matches: true, consumed: 0, rows: [] };
   if (n > 15) throw new Error(`Unordered group too large (${n} nodes). Max length is 15.`);
   const nodeCache = new Map<string, MatchResult>();
   const getMatch = (nodeIndex: number, execIndex: number): MatchResult => {
@@ -142,20 +132,21 @@ function matchNestedUnordered(nodes: ExpectedCallNode[], executions: ActualCall[
       const r = getMatch(i, start + consumed);
       const rest = solve(placed | (1 << i), consumed + r.consumed);
       const passes = r.rows.filter((row) => row.outcome === "pass").length + rest.passes;
-      if (!best || passes > best.passes) {
-        best = { passes, matches: r.matches && rest.matches, consumed: r.consumed + rest.consumed, rows: [...r.rows, ...rest.rows] };
+      const matches = r.matches && rest.matches;
+      if (!best || (matches && !best.matches) || (matches === best.matches && passes > best.passes)) {
+        best = { passes, matches, consumed: r.consumed + rest.consumed, rows: [...r.rows, ...rest.rows] };
       }
     }
     stateCache.set(key, best!);
     return best!;
   };
-  const best = n ? solve(0, 0) : undefined;
-  return best ? { matches: best.matches, consumed: best.consumed, rows: best.rows } : { matches: true, consumed: fallbackConsumed, rows: [] };
+  const best = solve(0, 0);
+  return { matches: best.matches, consumed: best.consumed, rows: best.rows };
 }
 
 function matchUnordered(nodes: ExpectedCallNode[], executions: ActualCall[], start: number): MatchResult {
   if (!nodes.some((node) => isUnordered(node) || isOrdered(node))) return matchSimpleUnordered(nodes as EvalFunctionCall[], executions, start);
-  return matchNestedUnordered(nodes, executions, start, countRequired(nodes));
+  return matchNestedUnordered(nodes, executions, start);
 }
 
 function matchNode(node: ExpectedCallNode, executions: ActualCall[], start: number): MatchResult {
