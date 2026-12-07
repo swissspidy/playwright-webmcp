@@ -17,7 +17,7 @@ export const RECORDER_SOURCE =
 (() => {
   const marker = "__webmcpRecorderInstalled";
   const pageApi = window.__webmcpPage;
-  let suppress = 0;
+  const suppressCounts = Object.create(null);
   function report(entry) {
     try {
       const fn = window.__webmcpReport;
@@ -33,6 +33,8 @@ export const RECORDER_SOURCE =
   const wrappedNames = (window.__webmcpWrappedTools = window.__webmcpWrappedTools || new Set());
   async function runMock(name, args) {
     const reply = JSON.parse(await window.__webmcpMock(JSON.stringify({ name, args: args === undefined ? {} : args })));
+    if (reply && reply.ok === false) throw new Error(reply.error);
+    if (reply && reply.ok === true) return reply.undefined ? undefined : reply.value;
     if (reply && reply.__error) throw new Error(reply.__error);
     return reply === null ? undefined : reply;
   }
@@ -40,13 +42,14 @@ export const RECORDER_SOURCE =
     const wrapped = async function (args, options) {
       const startedAt = Date.now();
       const impl = mocks[name] ? runMock.bind(null, name) : execute;
-      if (suppress > 0) return impl.call(this, args, options);
+      if ((suppressCounts[name] || 0) > 0) return impl.call(this, args, options);
       try {
         const result = await impl.call(this, args, options);
         report({ kind: "call", name, args: safe(args), result: safe(result), startedAt, durationMs: Date.now() - startedAt, via: "api" });
         return result;
       } catch (err) {
-        report({ kind: "call", name, args: safe(args), error: String((err && err.message) || err), startedAt, durationMs: Date.now() - startedAt, via: "api" });
+        const canceled = Boolean(err && err.name === "AbortError");
+        report({ kind: "call", name, args: safe(args), error: String((err && err.message) || err), startedAt, durationMs: Date.now() - startedAt, via: "api", ...(canceled ? { canceled } : {}) });
         throw err;
       }
     };
@@ -56,11 +59,16 @@ export const RECORDER_SOURCE =
   function nowMs() {
     return typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
   }
+  const timeOrigin = typeof performance !== "undefined" && typeof performance.timeOrigin === "number" ? performance.timeOrigin : 0;
+  const isTop = (() => {
+    try { return window === window.top; } catch { return false; }
+  })();
   // Registrations are numbered per document, so a rejection can take back exactly the report it follows.
   const documentId = Math.random().toString(36).slice(2);
+  report({ kind: "document", documentId, isTop, timeOrigin, frameUrl: location.href });
   let registrations = 0;
   function reportRegistration(type, name, id) {
-    report({ kind: "registration", type, name, id, at: nowMs(), frameUrl: location.href });
+    report({ kind: "registration", type, name, id, at: nowMs(), documentId, isTop, timeOrigin, frameUrl: location.href });
   }
   function wrapTool(tool) {
     if (tool && typeof tool.execute === "function" && !tool.execute.__webmcpWrapped) {
@@ -99,14 +107,16 @@ export const RECORDER_SOURCE =
       }
       // Only a registration the browser accepted is mockable, and only its own abort signal removes it:
       // a rejected duplicate must neither mark the original nor unmark it later.
-      if (isWrapped(tool)) wrappedNames.add(name);
-      if (options && options.signal) options.signal.addEventListener("abort", () => wrappedNames.delete(name), { once: true });
+      if (isWrapped(tool) && !(options && options.signal && options.signal.aborted)) {
+        wrappedNames.add(name);
+        if (options && options.signal) options.signal.addEventListener("abort", () => wrappedNames.delete(name), { once: true });
+      }
       return r;
     };
     // The browser fires these for every call it mediates, whoever made it.
     if (typeof mc.addEventListener === "function") {
       for (const [event, type] of [["toolactivated", "activated"], ["toolcancel", "canceled"]]) {
-        mc.addEventListener(event, (e) => report({ kind: "event", type, name: e && e.toolName, at: nowMs(), frameUrl: location.href }));
+        mc.addEventListener(event, (e) => report({ kind: "event", type, name: e && e.toolName, at: nowMs(), documentId, isTop, timeOrigin, frameUrl: location.href }));
       }
     }
     if (origExecuteTool) {
@@ -116,17 +126,20 @@ export const RECORDER_SOURCE =
         let parsedArgs = args;
         if (typeof args === "string") { try { parsedArgs = JSON.parse(args); } catch { parsedArgs = { raw: args }; } }
         const startedAt = Date.now();
-        suppress++;
+        if (name) suppressCounts[name] = (suppressCounts[name] || 0) + 1;
         try {
           const result = await origExecuteTool(tool, args, options);
-          suppress--;
           if (!fromFixture) report({ kind: "call", name, args: safe(parsedArgs), result: fromExecuteTool(result), startedAt, durationMs: Date.now() - startedAt, via: "api" });
           return result;
         } catch (err) {
-          suppress--;
           const canceled = Boolean(err && err.name === "AbortError");
           if (!fromFixture) report({ kind: "call", name, args: safe(parsedArgs), error: String((err && err.message) || err), startedAt, durationMs: Date.now() - startedAt, via: "api", ...(canceled ? { canceled } : {}) });
           throw err;
+        } finally {
+          if (name) {
+            suppressCounts[name]--;
+            if (suppressCounts[name] <= 0) delete suppressCounts[name];
+          }
         }
       };
     }

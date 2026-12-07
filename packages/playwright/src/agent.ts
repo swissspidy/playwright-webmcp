@@ -32,7 +32,7 @@ export interface AgentTool {
 }
 
 /** The page's tools with `execute` wired to `webmcp.call()`, recorded as agent calls. */
-export async function toolsForAgent(webmcp: WebMCP, options: { toolNames?: string[] } = {}): Promise<AgentTool[]> {
+export async function toolsForAgent(webmcp: WebMCP, options: { toolNames?: string[]; signal?: AbortSignal } = {}): Promise<AgentTool[]> {
   const tools = await webmcp.tools();
   return tools
     .filter((t) => !options.toolNames || options.toolNames.includes(t.name))
@@ -42,7 +42,7 @@ export async function toolsForAgent(webmcp: WebMCP, options: { toolNames?: strin
       inputSchema: t.inputSchema ?? { type: "object", properties: {} },
       annotations: t.annotations,
       readOnly: toolHints(t.annotations).readOnly === true,
-      execute: (args) => webmcp.call(t.name, args ?? {}, { via: "agent" }),
+      execute: (args) => webmcp.call(t.name, args ?? {}, { via: "agent", ...(options.signal ? { signal: options.signal } : {}) }),
     }));
 }
 
@@ -150,7 +150,9 @@ export async function runAgent(webmcp: WebMCP, agent: EvalAgent, options: AgentR
   const race = <T>(p: Promise<T>) => Promise.race([p, aborted]);
   try {
     if (typeof agent !== "function" && typeof (agent as AgentRunner).run === "function") {
-      startClock();
+      // Give the runner a short grace window past its own timeoutMs so its structured timeout result
+      // (with partial calls/responses) lands first while a hung runner is still bounded.
+      startClock(timeoutMs + 1000);
       const ran = await race((agent as AgentRunner).run({ ...opts, timeoutMs }));
       result.status = ran.status;
       result.reason = ran.reason;
@@ -161,7 +163,7 @@ export async function runAgent(webmcp: WebMCP, agent: EvalAgent, options: AgentR
       if (Array.isArray(ran.calls)) ownCalls = ran.calls;
     } else if (typeof agent === "function") {
       startClock(discoveryTimeoutMs, `Tool discovery did not finish within ${discoveryTimeoutMs} ms`);
-      const discovered = await race(toolsForAgent(webmcp, { toolNames: opts.toolNames }));
+      const discovered = await race(toolsForAgent(webmcp, { toolNames: opts.toolNames, signal: controller.signal }));
       startClock();
       // A driver that ignores the signal must not still be able to act on the page after the run
       // returned: a late call would mutate it and be counted against whichever run comes next.

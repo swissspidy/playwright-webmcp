@@ -3,7 +3,6 @@ import { dirname } from "node:path";
 import { test as base, type Browser, type CDPSession, type Frame, type Page, type TestInfo } from "@playwright/test";
 import {
   ATTACHMENTS,
-  collectFrame,
   computeCoverage,
   computeScore,
   diffContracts,
@@ -17,29 +16,26 @@ import {
   type CodegenOptions,
   type ContractChange,
   type CoverageReport,
-  type FrameCollectResult,
   type LintOptions,
   type LintResult,
   type PageSnapshot,
   type RecordedCall,
-  type RegistrationEvent,
-  type ToolEvent,
   type Score,
   type SmokeReport,
   type TimelineBudgets,
   type TimelineReport,
   type ToolContract,
+  type ToolEvent,
   type ToolSnapshot,
 } from "@swissspidy/webmcp-lint";
-import { CdpCollector, type CdpTool } from "./cdp.js";
-import { runSmoke, watchPage, type SmokeOptions } from "./smoke.js";
-import { RECORDER_SOURCE } from "./recorder.js";
+import { CdpCollector } from "./cdp.js";
+import { ObservationStore } from "./observations.js";
 import { inPage } from "./page-api.js";
 import { PromptApiHarness } from "./prompt-api.js";
-
-const debug = process.env.WEBMCP_DEBUG
-  ? (...args: unknown[]) => console.error(`[webmcp fixture ${new Date().toISOString().slice(11, 23)}]`, ...args)
-  : () => {};
+import { canonicalJson, decodeCdpOutput } from "./protocol.js";
+import { RECORDER_SOURCE } from "./recorder.js";
+import { runSmoke, watchPage, type SmokeOptions } from "./smoke.js";
+import { collectInFrame, collectSnapshot } from "./snapshot.js";
 
 export interface WebMCPOptions {
   /** Record tool executions triggered from inside the page. */
@@ -98,16 +94,11 @@ type ToolEventName = "toolactivated" | "toolcancel";
 const EVENT_TYPES: Record<ToolEventName, ToolEvent["type"]> = { toolactivated: "activated", toolcancel: "canceled" };
 
 export class WebMCP {
-  private recorded: RecordedCall[] = [];
   private installed = false;
   private cdpSession: CDPSession | undefined;
-  private timelineEvents: RegistrationEvent[] = [];
-  /** The page's id for each timeline event, so a rejection can take back the report it follows. */
-  private readonly registrationIds = new WeakMap<RegistrationEvent, string>();
+  private readonly observations = new ObservationStore();
   private readonly mocks = new Map<string, (args: Record<string, unknown>) => unknown | Promise<unknown>>();
   private lastSnapshot: PageSnapshot | undefined;
-  private toolEvents: ToolEvent[] = [];
-  private readonly eventListeners = new Set<(event: ToolEvent) => void>();
   /** Abort controllers of fixture calls in flight, by tool name, so cancel() can reach them. */
   private readonly inFlight = new Map<string, Set<AbortController>>();
   /** CDP collector; `enabled` is true only when the browser implements the WebMCP domain. */
@@ -118,7 +109,7 @@ export class WebMCP {
     private readonly testInfo: TestInfo | undefined,
     readonly options: WebMCPOptions = DEFAULT_OPTIONS,
   ) {
-    instances.set(page, this);
+    if (!instances.has(page)) instances.set(page, this);
   }
 
   /** Returns the fixture instance bound to a page, if one exists. */
@@ -130,57 +121,20 @@ export class WebMCP {
   async install(): Promise<void> {
     if (this.installed) return;
     this.installed = true;
+    instances.set(this.page, this);
     if (this.options.record) {
       await this.page.exposeBinding("__webmcpReport", (source, json: string) => {
-        const entry = JSON.parse(json) as { kind?: string } & Record<string, unknown>;
-        if (entry.kind === "registration") {
-          // A report from a document that has since been navigated away can arrive after the
-          // navigation reset the timeline; it belongs to the old page, not this one.
-          if (typeof entry.frameUrl === "string" && source.frame.url() !== entry.frameUrl) return;
-          const id = typeof entry.id === "string" ? entry.id : undefined;
-          if (entry.type === "rejected") {
-            // The page reports a registration as it makes it; the browser refused this one.
-            if (id !== undefined) this.timelineEvents = this.timelineEvents.filter((e) => this.registrationIds.get(e) !== id);
-            return;
-          }
-          const event: RegistrationEvent = {
-            type: entry.type as RegistrationEvent["type"],
-            name: String(entry.name),
-            at: Number(entry.at),
-            frameUrl: String(entry.frameUrl),
-          };
-          if (id !== undefined) this.registrationIds.set(event, id);
-          this.timelineEvents.push(event);
-        } else if (entry.kind === "event") {
-          if (typeof entry.frameUrl === "string" && source.frame.url() !== entry.frameUrl) return;
-          const event: ToolEvent = {
-            type: entry.type as ToolEvent["type"],
-            name: String(entry.name),
-            at: Number(entry.at),
-            frameUrl: String(entry.frameUrl),
-          };
-          this.toolEvents.push(event);
-          for (const listener of [...this.eventListeners]) listener(event);
-        } else {
-          const { kind: _kind, ...call } = entry;
-          this.recordObserved(call as unknown as RecordedCall);
-        }
+        this.observations.handlePageReport(source.frame, json);
       });
       await this.page.exposeBinding("__webmcpMock", async (_source, json: string) => {
         const { name, args } = JSON.parse(json) as { name: string; args: Record<string, unknown> };
         const impl = this.mocks.get(name);
-        if (!impl) return JSON.stringify({ __error: `No mock installed for ${name}` });
+        if (!impl) return JSON.stringify({ ok: false, error: `No mock installed for ${name}` });
         try {
           const result = await impl(args ?? {});
-          return JSON.stringify(result === undefined ? null : result);
+          return JSON.stringify(result === undefined ? { ok: true, undefined: true } : { ok: true, value: result });
         } catch (err) {
-          return JSON.stringify({ __error: String((err as Error)?.message ?? err) });
-        }
-      });
-      this.page.on("framenavigated", (frame) => {
-        if (frame === this.page.mainFrame()) {
-          this.timelineEvents = [];
-          this.toolEvents = [];
+          return JSON.stringify({ ok: false, error: String((err as Error)?.message ?? err) });
         }
       });
       await this.page.addInitScript(RECORDER_SOURCE);
@@ -196,7 +150,7 @@ export class WebMCP {
     } catch {
       return false;
     }
-    const collector = new CdpCollector(this.cdpSession, { onCall: (call, meta) => this.recordObserved(call, meta.ours) });
+    const collector = new CdpCollector(this.cdpSession, { onCall: (call, meta) => this.observations.recordObserved(call, meta.ours) });
     const ok = await collector.enable();
     if (!ok) {
       await this.cdpSession.detach().catch(() => {});
@@ -209,88 +163,8 @@ export class WebMCP {
 
   /** Collect tools and frame facts from every frame of the page. */
   async snapshot(): Promise<PageSnapshot> {
-    const frames = this.page.frames();
-    const topOrigin = safeOrigin(this.page.url());
-    // With the CDP registry at hand a page-side getTools() that hangs is not fatal, so wait less for it.
-    const getToolsTimeoutMs = this.cdp?.enabled ? 1000 : 3000;
-    const results = await Promise.all(frames.map((f) => collectInFrame(f, getToolsTimeoutMs)));
-    debug(
-      "snapshot collected",
-      results.map((r, i) => `${frames[i].url()}: ${r ? (r.frame.error ? `error(${r.frame.error})` : r.tools.map((t) => t.name).join("+")) : "none"}`),
-    );
-    // Playwright and CDP both list frames parents first, siblings in document order, so the n-th
-    // frame with a URL on one side is the n-th with that URL on the other. Matching by URL alone
-    // would give two same-URL iframes each other's tools.
-    const registryFor = (i: number): CdpTool[] => {
-      const url = frames[i].url();
-      const position = frames.slice(0, i).filter((f) => f.url() === url).length;
-      const frameId = this.cdp!.frameIdsFor(url)[position];
-      return frameId === undefined ? [] : this.cdp!.list().filter((c) => c.frameId === frameId);
-    };
-    if (this.cdp?.enabled) {
-      // The browser's registry is the source of truth. When a frame's own getTools() has not
-      // caught up with a tool the CDP domain already reported for it, look at that frame again.
-      await this.cdp.refreshFrames();
-      for (let attempt = 0; attempt < 20; attempt++) {
-        const lagging = frames
-          .map((_f, i) => i)
-          .filter((i) => {
-            const r = results[i];
-            if (!r || r.frame.error) return false; // filled from the registry below
-            const listed = new Set(r.tools.map((t) => t.name));
-            return registryFor(i).some((c) => !listed.has(c.name));
-          });
-        if (!lagging.length) break;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        for (const i of lagging) results[i] = await collectInFrame(frames[i], getToolsTimeoutMs);
-      }
-    }
-    const snapshot: PageSnapshot = { url: this.page.url(), capturedAt: new Date().toISOString(), frames: [], tools: [] };
+    const snapshot = await collectSnapshot(this.page, this.cdp);
     this.lastSnapshot = snapshot;
-    for (let i = 0; i < frames.length; i++) {
-      let r = results[i];
-      if (this.cdp?.enabled && (!r || r.frame.error)) {
-        // getTools() failed or never settled in this frame (seen on Chrome under load); the
-        // registry the browser reported over CDP stands in for it.
-        const url = frames[i].url();
-        const fromRegistry = registryFor(i);
-        debug(
-          "snapshot fallback",
-          url,
-          "registry:",
-          fromRegistry.map((c) => c.name),
-          "frame ids for url:",
-          this.cdp.frameIdsFor(url),
-        );
-        if (fromRegistry.length) {
-          const frame: FrameCollectResult["frame"] = {
-            url,
-            origin: safeOrigin(url),
-            isTop: i === 0,
-            api: "native",
-            error: r?.frame.error ?? "evaluate failed",
-          };
-          r = { frame, tools: fromRegistry.map((c) => toolFromRegistry(c, frame.origin)) };
-          results[i] = r;
-        }
-      }
-      if (!r) {
-        snapshot.frames.push({ url: frames[i].url(), origin: safeOrigin(frames[i].url()), isTop: i === 0, api: "none" });
-        continue;
-      }
-      snapshot.frames.push({ ...r.frame, crossOriginFromTop: i > 0 && r.frame.origin !== topOrigin });
-      for (const t of r.tools) snapshot.tools.push({ ...t, frame: i });
-    }
-    if (this.cdp?.enabled) {
-      await this.cdp.refreshFrames();
-      for (const tool of snapshot.tools) {
-        const native = registryFor(tool.frame).find((c) => c.name === tool.name) ?? this.cdp.find(tool.name);
-        if (!native) continue;
-        if (native.location) tool.location = native.location;
-        if (native.annotations && !tool.annotations) tool.annotations = { ...native.annotations };
-        if (native.backendNodeId !== undefined && tool.source !== "declarative") tool.source = "declarative";
-      }
-    }
     return snapshot;
   }
 
@@ -333,6 +207,10 @@ export class WebMCP {
 
   /** Replace a tool's implementation from the test. The mock runs in Node. */
   async mock(name: string, implementation: MockImplementation): Promise<void> {
+    await this.installMock(name, implementation);
+  }
+
+  private async installMock(name: string, implementation: MockImplementation, knownOwner?: Frame): Promise<void> {
     if (!this.options.record) throw new Error("mock() needs the recorder; set webmcpOptions.record to true");
     const impl =
       typeof implementation === "function"
@@ -342,9 +220,16 @@ export class WebMCP {
               throw new Error(implementation.error);
             }
           : () => implementation.result;
+    const prev = this.mocks.get(name);
     this.mocks.set(name, impl);
-    const owner = await this.ownerFrame(name);
-    await owner.evaluate((toolName) => (window as unknown as Record<string, any>).__webmcpInstallMock(toolName), name);
+    try {
+      const owner = knownOwner ?? (await this.ownerFrame(name));
+      await owner.evaluate((toolName) => (window as unknown as Record<string, any>).__webmcpInstallMock(toolName), name);
+    } catch (err) {
+      if (prev === undefined) this.mocks.delete(name);
+      else this.mocks.set(name, prev);
+      throw err;
+    }
   }
 
   /** Restore a mocked tool's original implementation when the page still has it. */
@@ -355,7 +240,18 @@ export class WebMCP {
   }
 
   async unmockAll(): Promise<void> {
-    for (const name of [...this.mocks.keys()]) await this.unmock(name).catch(() => {});
+    const names = [...this.mocks.keys()];
+    if (!names.length) return;
+    for (const name of names) this.mocks.delete(name);
+    const owners = await this.ownerFrames();
+    await Promise.all(
+      names.map((name) => {
+        const owner = owners.get(name);
+        return owner
+          ? owner.evaluate((toolName) => (window as unknown as Record<string, any>).__webmcpRestoreMock(toolName), name).catch(() => {})
+          : Promise.resolve();
+      }),
+    );
   }
 
   /**
@@ -364,16 +260,25 @@ export class WebMCP {
    * Unmatched arguments fall back to the first recording for that tool.
    */
   async replay(recording: RecordedCall[], options: { strict?: boolean } = {}): Promise<void> {
-    const byName = new Map<string, RecordedCall[]>();
-    for (const c of recording) byName.set(c.name, [...(byName.get(c.name) ?? []), c]);
+    const byName = new Map<string, Array<{ key: string; call: RecordedCall }>>();
+    for (const c of recording) {
+      const list = byName.get(c.name) ?? [];
+      list.push({ key: canonicalJson(c.args ?? {}), call: c });
+      byName.set(c.name, list);
+    }
+    const owners = await this.ownerFrames();
     for (const [name, entries] of byName) {
-      await this.mock(name, (args) => {
-        const key = JSON.stringify(args ?? {});
-        const hit = entries.find((e) => JSON.stringify(e.args ?? {}) === key) ?? (options.strict ? undefined : entries[0]);
-        if (!hit) throw new Error(`No recording of ${name} for arguments ${key}`);
-        if (hit.error) throw new Error(hit.error);
-        return hit.result;
-      });
+      await this.installMock(
+        name,
+        (args) => {
+          const key = canonicalJson(args ?? {});
+          const hit = entries.find((e) => e.key === key)?.call ?? (options.strict ? undefined : entries[0].call);
+          if (!hit) throw new Error(`No recording of ${name} for arguments ${key}`);
+          if (hit.error) throw new Error(hit.error);
+          return hit.result;
+        },
+        owners.get(name),
+      );
     }
   }
 
@@ -385,9 +290,12 @@ export class WebMCP {
     await this.settle();
     const marks = await this.page.evaluate(() => {
       const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
-      return { domContentLoaded: nav?.domContentLoadedEventEnd, load: nav?.loadEventEnd };
+      return {
+        domContentLoaded: nav?.domContentLoadedEventEnd || undefined,
+        load: nav?.loadEventEnd || undefined,
+      };
     });
-    const report: TimelineReport = { ...judgeTimeline(this.timelineEvents, marks, budgets), toolEvents: this.events() };
+    const report: TimelineReport = { ...judgeTimeline(this.observations.timeline(), marks, budgets), toolEvents: this.events() };
     await this.attach(ATTACHMENTS.timeline, { url: this.page.url(), ...report });
     return report;
   }
@@ -419,10 +327,18 @@ export class WebMCP {
     return renderToolDocs(await this.contract(), { calls: this.calls(), url: this.page.url(), title: options.title });
   }
 
-  private async ownerFrame(name: string): Promise<Frame> {
+  private async ownerFrames(): Promise<Map<string, Frame>> {
     const frames = this.page.frames();
     const results = await Promise.all(frames.map((f) => collectInFrame(f)));
-    const owner = frames.find((_f, i) => results[i]?.tools.some((t) => t.name === name));
+    const owners = new Map<string, Frame>();
+    for (let i = 0; i < frames.length; i++) {
+      for (const t of results[i]?.tools ?? []) if (!owners.has(t.name)) owners.set(t.name, frames[i]);
+    }
+    return owners;
+  }
+
+  private async ownerFrame(name: string): Promise<Frame> {
+    const owner = (await this.ownerFrames()).get(name);
     if (!owner) throw new Error(`No WebMCP tool named "${name}" found on ${this.page.url()}`);
     return owner;
   }
@@ -440,17 +356,30 @@ export class WebMCP {
     return mode !== "none" && !existsSync(this.testInfo.snapshotPath(name));
   }
 
+  /** @internal Read the stored contract once before polling so disk I/O is not repeated on every poll. */
+  readStoredContract(name = "webmcp-contract.json"): ToolContract | undefined {
+    if (!this.testInfo) return undefined;
+    const path = this.testInfo.snapshotPath(name);
+    if (!existsSync(path)) return undefined;
+    return JSON.parse(readFileSync(path, "utf8")) as ToolContract;
+  }
+
+  /** @internal Attach a contract diff report once a polling assertion has settled on a mismatch. */
+  async attachContractMismatch(result: ContractMatchResult): Promise<void> {
+    await this.attach(ATTACHMENTS.contract, { path: result.path, changes: formatChanges(result.changes), contract: result.contract });
+  }
+
   /**
    * Compare the page's tool contract with the one stored next to the test
    * (via testInfo.snapshotPath). Honours Playwright's --update-snapshots.
    */
-  async matchToolContract(name = "webmcp-contract.json"): Promise<ContractMatchResult> {
+  async matchToolContract(name = "webmcp-contract.json", options: { attach?: boolean; stored?: ToolContract } = {}): Promise<ContractMatchResult> {
     if (!this.testInfo) throw new Error("matchToolContract() needs the test fixture");
     const contract = await this.contract();
     const path = this.testInfo.snapshotPath(name);
     const mode = this.testInfo.config.updateSnapshots;
-    const exists = existsSync(path);
-    if (!exists) {
+    const stored = options.stored ?? (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as ToolContract) : undefined);
+    if (!stored) {
       if (mode === "none")
         return {
           pass: false,
@@ -463,15 +392,15 @@ export class WebMCP {
       writeFileSync(path, serializeContract(contract));
       return { pass: true, outcome: "written", path, changes: [], contract };
     }
-    const stored = JSON.parse(readFileSync(path, "utf8")) as ToolContract;
     const changes = diffContracts(stored, contract);
     if (!changes.length) return { pass: true, outcome: "matched", path, changes, contract };
     if (mode === "all" || mode === "changed") {
       writeFileSync(path, serializeContract(contract));
       return { pass: true, outcome: "written", path, changes, contract };
     }
-    await this.attach(ATTACHMENTS.contract, { path, changes: formatChanges(changes), contract });
-    return { pass: false, outcome: "changed", path, changes, contract };
+    const result: ContractMatchResult = { pass: false, outcome: "changed", path, changes, contract };
+    if (options.attach !== false) await this.attachContractMismatch(result);
+    return result;
   }
 
   async tools(): Promise<ToolSnapshot[]> {
@@ -515,11 +444,9 @@ export class WebMCP {
       const timer = setTimeout(() => controller.abort(), options.cancelAfter);
       stop = () => clearTimeout(timer);
     } else if (options.cancelAfter === "activated") {
-      const listener = (event: ToolEvent) => {
+      stop = this.observations.addEventListener((event) => {
         if (event.type === "activated" && event.name === name) controller.abort();
-      };
-      this.eventListeners.add(listener);
-      stop = () => this.eventListeners.delete(listener);
+      });
     }
     try {
       for (;;) {
@@ -578,7 +505,7 @@ export class WebMCP {
 
   /** `toolactivated` and `toolcancel` events since the last navigation, in the order they arrived. */
   events(): ToolEvent[] {
-    return [...this.toolEvents];
+    return this.observations.events();
   }
 
   /**
@@ -588,24 +515,23 @@ export class WebMCP {
    */
   waitForEvent(event: ToolEventName, options: { tool?: string; timeoutMs?: number } = {}): Promise<ToolEvent> {
     const timeoutMs = options.timeoutMs ?? 5000;
-    let listener: (e: ToolEvent) => void = () => {};
+    let unsubscribe = () => {};
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
-      this.eventListeners.delete(listener);
+      unsubscribe();
       clearTimeout(timer);
     };
     // Listen before the support check settles, so an event fired meanwhile is not missed.
     const next = new Promise<ToolEvent>((resolve, reject) => {
-      listener = (e) => {
+      unsubscribe = this.observations.addEventListener((e) => {
         if (e.type !== EVENT_TYPES[event] || (options.tool !== undefined && e.name !== options.tool)) return;
         stop();
         resolve(e);
-      };
+      });
       timer = setTimeout(() => {
         stop();
         reject(new Error(`No ${event} event${options.tool ? ` for "${options.tool}"` : ""} within ${timeoutMs} ms`));
       }, timeoutMs);
-      this.eventListeners.add(listener);
     });
     return Promise.all([this.requireToolEvents("waitForEvent()"), next]).then(
       ([, e]) => e,
@@ -626,8 +552,7 @@ export class WebMCP {
       const outcome = await this.cdp.invoke(name, args, undefined, undefined, via, signal);
       if (outcome.canceled) throw new ToolCanceledError(`Tool "${name}" was canceled: ${outcome.error}`);
       if (!outcome.ok) throw new Error(`Tool "${name}" failed: ${outcome.error}`);
-      // toolResponded.output carries the value the agent gets; Chrome sends the string "undefined" for no result.
-      return (outcome.result === "undefined" ? undefined : outcome.result) as T;
+      return decodeCdpOutput(outcome.result) as T;
     }
     const frames = this.page.frames();
     const results = await Promise.all(frames.map((f) => collectInFrame(f)));
@@ -658,12 +583,12 @@ export class WebMCP {
     // Finding the owner frame takes time; a cancel during it must not slip past the listener.
     if (signal?.aborted) throw new ToolCanceledError(`Tool "${name}" was canceled before it started`);
     signal?.addEventListener("abort", abort, { once: true });
-    const outcome = await inPage(owner, (api, [toolName, toolArgs, abortToken]) => api.execute(toolName, toolArgs, { abortToken }), [
-      name,
-      args,
-      token,
-    ] as const);
-    signal?.removeEventListener("abort", abort);
+    let outcome;
+    try {
+      outcome = await inPage(owner, (api, [toolName, toolArgs, abortToken]) => api.execute(toolName, toolArgs, { abortToken }), [name, args, token] as const);
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
     const entry: RecordedCall = {
       name,
       args,
@@ -673,7 +598,7 @@ export class WebMCP {
       ...(outcome.ok ? { result: outcome.result } : { error: outcome.error }),
       ...(!outcome.ok && outcome.canceled ? { canceled: true } : {}),
     };
-    this.recorded.push(entry);
+    this.observations.recordObserved(entry, true);
     if (!outcome.ok && outcome.canceled) throw new ToolCanceledError(`Tool "${name}" was canceled: ${outcome.error}`);
     if (!outcome.ok) throw new Error(`Tool "${name}" failed: ${outcome.error}`);
     return outcome.result as T;
@@ -681,11 +606,11 @@ export class WebMCP {
 
   /** All recorded calls so far, in execution order. */
   calls(): RecordedCall[] {
-    return [...this.recorded].sort((a, b) => a.startedAt - b.startedAt);
+    return this.observations.calls();
   }
 
   clearCalls(): void {
-    this.recorded = [];
+    this.observations.clearCalls();
   }
 
   /**
@@ -725,102 +650,22 @@ export class WebMCP {
     if (this.cdp) await this.cdp.disable();
     if (this.cdpSession) await this.cdpSession.detach().catch(() => {});
     if (!this.testInfo) return;
-    if (this.recorded.length) await this.attach(ATTACHMENTS.calls, this.calls());
+    if (this.observations.hasCalls()) await this.attach(ATTACHMENTS.calls, this.calls());
     if (this.lastSnapshot) await this.attach(ATTACHMENTS.toolSnapshots, this.lastSnapshot.tools);
-    if (this.timelineEvents.length || this.toolEvents.length)
-      await this.attach(ATTACHMENTS.timeline, { url: this.page.url(), events: this.timelineEvents, toolEvents: this.toolEvents });
+    const timelineEvents = this.observations.timeline();
+    const toolEvents = this.events();
+    if (timelineEvents.length || toolEvents.length) await this.attach(ATTACHMENTS.timeline, { url: this.page.url(), events: timelineEvents, toolEvents });
   }
 
   /** @internal */
   record(call: RecordedCall): void {
-    this.recordObserved(call);
-  }
-
-  private readonly matchedObservations = new WeakSet<RecordedCall>();
-  /** CDP records of invocations the collector made itself; their `via` is known for certain. */
-  private readonly ownInvocations = new WeakSet<RecordedCall>();
-
-  /**
-   * Page-side hooks and the CDP domain both observe an execution the browser
-   * mediates. Keep one record: the page hook knows whether page script started
-   * it ("api"), the CDP collector knows whether the fixture did ("fixture") and
-   * sees agent calls the page cannot. Matching is by tool, arguments and time.
-   */
-  private recordObserved(call: RecordedCall, ownInvocation = false): void {
-    const fromCdp = call.source === "cdp";
-    const key = JSON.stringify(call.args ?? {});
-    const twin = this.recorded.find(
-      (c) =>
-        !this.matchedObservations.has(c) &&
-        (c.source === "cdp") !== fromCdp &&
-        c.name === call.name &&
-        Math.abs(c.startedAt - call.startedAt) < 5000 &&
-        JSON.stringify(c.args ?? {}) === key,
-    );
-    if (!twin) {
-      if (fromCdp && ownInvocation) this.ownInvocations.add(call);
-      this.recorded.push(call);
-      return;
-    }
-    this.matchedObservations.add(twin);
-    const cdp = fromCdp ? call : twin;
-    const page = fromCdp ? twin : call;
-    twin.source = "cdp";
-    // The collector knows what it invoked itself (fixture or an agent driver); otherwise the page side knows best.
-    // Usually the page reports first, but a canceled call's response can beat the page's report of it.
-    twin.via = fromCdp && ownInvocation ? cdp.via : this.ownInvocations.has(twin) ? twin.via : page.via;
-    if (twin.result === undefined && cdp.result !== undefined && cdp.result !== "undefined") twin.result = cdp.result;
-    if (!twin.error && cdp.error) twin.error = cdp.error;
-    if (call.canceled || cdp.canceled) twin.canceled = true;
+    this.observations.recordObserved(call);
   }
 
   /** @internal */
   async attach(name: string, body: unknown): Promise<void> {
     if (!this.testInfo) return;
     await this.testInfo.attach(name, { body: JSON.stringify(body, null, 2), contentType: "application/json" });
-  }
-}
-
-async function collectInFrame(frame: Frame, getToolsTimeoutMs = 3000): Promise<FrameCollectResult | null> {
-  try {
-    return await frame.evaluate(collectFrame, { getToolsTimeoutMs });
-  } catch {
-    return null;
-  }
-}
-
-/** A registration the CDP domain reported, as the page-side collector would have described it. */
-function toolFromRegistry(tool: CdpTool, origin: string): Omit<ToolSnapshot, "frame"> {
-  // The CDP domain spells the hints without the "Hint" suffix; the page's getTools() spells them with it.
-  // Use the page's spelling so a snapshot built from the registry matches one built from the page.
-  const a = tool.annotations;
-  const declarative = tool.backendNodeId !== undefined;
-  const annotations = !a
-    ? undefined
-    : declarative
-      ? { autosubmit: Boolean(a.autosubmit) }
-      : {
-          readOnlyHint: Boolean(a.readOnly),
-          consequentialHint: Boolean(a.consequential),
-          untrustedContentHint: Boolean(a.untrustedContent),
-          debugging: Boolean(a.debugging),
-        };
-  return {
-    name: tool.name,
-    description: tool.description,
-    inputSchema: tool.inputSchema ?? null,
-    annotations,
-    origin,
-    source: declarative ? "declarative" : "imperative",
-    location: tool.location,
-  };
-}
-
-function safeOrigin(url: string): string {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return "null";
   }
 }
 
@@ -841,17 +686,20 @@ export interface WebMCPFixtureOptions {
  * where chrome://flags settings do not apply; pass `--enable-features=WebMCP`
  * through `launchOptions.args` there instead.
  */
-export const test = base.extend<WebMCPFixtures & WebMCPFixtureOptions>({
-  browser: [
-    async ({ playwright, browser }, use) => {
-      const endpoint = process.env.WEBMCP_CDP;
-      if (!endpoint) return use(browser);
-      const connected: Browser = await playwright.chromium.connectOverCDP(endpoint);
-      await use(connected);
-      await connected.close();
-    },
-    { scope: "worker" },
-  ],
+const baseWithCdp = process.env.WEBMCP_CDP
+  ? base.extend<{}, { browser: Browser }>({
+      browser: [
+        async ({ playwright }, use) => {
+          const connected: Browser = await playwright.chromium.connectOverCDP(process.env.WEBMCP_CDP!);
+          await use(connected);
+          await connected.close();
+        },
+        { scope: "worker" },
+      ],
+    })
+  : base;
+
+export const test = baseWithCdp.extend<WebMCPFixtures & WebMCPFixtureOptions>({
   webmcpOptions: [{}, { option: true }],
   webmcp: async ({ page, webmcpOptions }, use, testInfo) => {
     const instance = new WebMCP(page, testInfo, { ...DEFAULT_OPTIONS, ...webmcpOptions, lint: { ...DEFAULT_OPTIONS.lint, ...(webmcpOptions.lint ?? {}) } });

@@ -191,7 +191,7 @@ export const expect = baseExpect.extend({
           last = await checkTool(() => nativeTools(native, deadline), name, expected);
           return last;
         } catch (err) {
-          if (last) return last;
+          if (last && (err as Error)?.name === "TimeoutError") return last;
           throw err;
         }
       });
@@ -255,23 +255,28 @@ export const expect = baseExpect.extend({
 
   async toMatchToolContract(received: unknown, name?: string) {
     const webmcp = resolve(received, "toMatchToolContract");
-    const check = async () => {
-      const result = await webmcp.matchToolContract(name);
-      return {
-        pass: result.pass,
-        name: "toMatchToolContract",
-        message: () =>
-          result.pass
-            ? `Expected the tool contract to differ from ${result.path}, but it matched.`
-            : `Tool contract differs from ${result.path}:\n${formatChanges(result.changes)}\nRun with --update-snapshots to accept the change.`,
-      };
-    };
+    const format = (result: Awaited<ReturnType<WebMCP["matchToolContract"]>>) => ({
+      pass: result.pass,
+      name: "toMatchToolContract",
+      message: () =>
+        result.pass
+          ? `Expected the tool contract to differ from ${result.path}, but it matched.`
+          : `Tool contract differs from ${result.path}:\n${formatChanges(result.changes)}\nRun with --update-snapshots to accept the change.`,
+    });
     // Writing a contract must not capture a page that is still registering; comparing can simply wait.
     if (webmcp.updatesSnapshots(name)) {
       await webmcp.settle();
-      return check();
+      return format(await webmcp.matchToolContract(name));
     }
-    return until(this as MatcherContext, check);
+    const stored = webmcp.readStoredContract(name);
+    let last: Awaited<ReturnType<WebMCP["matchToolContract"]>> | undefined;
+    const settled = await until(this as MatcherContext, async () => {
+      last = await webmcp.matchToolContract(name, { attach: false, stored });
+      return format(last);
+    });
+    // Attach the diff once on final mismatch (when expecting a match) instead of once per poll.
+    if (!(this as MatcherContext).isNot && last && !last.pass) await webmcp.attachContractMismatch(last);
+    return settled;
   },
 
   async toReachTool(received: unknown, name: string, options: { from?: number } = {}) {

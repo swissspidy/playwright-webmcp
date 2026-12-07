@@ -9,7 +9,7 @@
  *   // playwright.config.ts
  *   reporter: [["list"], ["@swissspidy/playwright-webmcp/reporter", { outputDir: ".webmcp-report" }]]
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { FullConfig, Reporter, TestCase, TestResult } from "@playwright/test/reporter";
 import { ATTACHMENTS, computeCoverage, renderToolDocs, toContract, toToolsSchema, type RecordedCall, type ToolSnapshot } from "@swissspidy/webmcp-lint";
@@ -21,11 +21,23 @@ export interface WebMCPReporterOptions {
   title?: string;
 }
 
+function readAttachmentText(attachment: TestResult["attachments"][number]): string | undefined {
+  if (attachment.body) return attachment.body.toString("utf8");
+  if (attachment.path) {
+    try {
+      return readFileSync(attachment.path, "utf8");
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 export default class WebMCPReporter implements Reporter {
   private readonly outputDir: string;
   private readonly title: string;
-  private readonly calls: RecordedCall[] = [];
-  private readonly snapshots = new Map<string, ToolSnapshot>();
+  private readonly byTest = new Map<string, { calls: RecordedCall[]; snapshots: ToolSnapshot[] }>();
+  private anonymousSeq = 0;
   private rootDir = process.cwd();
 
   constructor(options: WebMCPReporterOptions = {}) {
@@ -37,26 +49,39 @@ export default class WebMCPReporter implements Reporter {
     this.rootDir = config.configFile ? dirname(config.configFile) : config.rootDir;
   }
 
-  onTestEnd(_test: TestCase, result: TestResult) {
+  onTestEnd(test: TestCase, result: TestResult) {
+    const calls: RecordedCall[] = [];
+    const snapshots: ToolSnapshot[] = [];
     for (const a of result.attachments) {
-      if (!a.body) continue;
+      if (a.name !== ATTACHMENTS.calls && a.name !== ATTACHMENTS.toolSnapshots) continue;
+      const text = readAttachmentText(a);
+      if (!text) continue;
       if (a.name === ATTACHMENTS.calls) {
-        this.calls.push(...(JSON.parse(a.body.toString("utf8")) as RecordedCall[]));
-      } else if (a.name === ATTACHMENTS.toolSnapshots) {
-        for (const t of JSON.parse(a.body.toString("utf8")) as ToolSnapshot[]) if (!this.snapshots.has(t.name)) this.snapshots.set(t.name, t);
+        calls.push(...(JSON.parse(text) as RecordedCall[]));
+      } else {
+        snapshots.push(...(JSON.parse(text) as ToolSnapshot[]));
       }
     }
+    const key = test?.id ? test.id : `anon-${++this.anonymousSeq}`;
+    // Keep only the latest attempt for a retried test so calls are not double-counted.
+    this.byTest.set(key, { calls, snapshots });
   }
 
   onEnd() {
-    if (!this.snapshots.size) return;
+    const snapshots = new Map<string, ToolSnapshot>();
+    const calls: RecordedCall[] = [];
+    for (const entry of this.byTest.values()) {
+      calls.push(...entry.calls);
+      for (const t of entry.snapshots) if (!snapshots.has(t.name)) snapshots.set(t.name, t);
+    }
+    if (!snapshots.size) return;
     const dir = resolve(this.rootDir, this.outputDir);
     mkdirSync(dir, { recursive: true });
-    const tools = [...this.snapshots.values()];
+    const tools = [...snapshots.values()];
     const snapshot = { url: "", capturedAt: "", frames: [], tools };
     writeFileSync(join(dir, "tools.json"), JSON.stringify(toToolsSchema(snapshot), null, 2) + "\n");
-    writeFileSync(join(dir, "coverage.json"), JSON.stringify(computeCoverage(tools, this.calls), null, 2) + "\n");
-    writeFileSync(join(dir, "TOOLS.md"), renderToolDocs(toContract(snapshot), { calls: this.calls, title: this.title }));
+    writeFileSync(join(dir, "coverage.json"), JSON.stringify(computeCoverage(tools, calls), null, 2) + "\n");
+    writeFileSync(join(dir, "TOOLS.md"), renderToolDocs(toContract(snapshot), { calls, title: this.title }));
   }
 
   printsToStdio() {

@@ -1,0 +1,276 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { RecordedCall, ToolSnapshot } from "@swissspidy/webmcp-lint";
+import { CdpCollector, type CdpLikeSession } from "../src/cdp.js";
+import { ATTACHMENTS, expect, requestFilter, runSmoke, test } from "../src/index.js";
+import { canonicalJson, decodeCdpOutput, normalizeCdpAnnotations } from "../src/protocol.js";
+import Reporter from "../src/reporter.js";
+
+test.describe("protocol helpers", () => {
+  test("canonicalJson sorts nested keys and handles circular structures", () => {
+    expect(canonicalJson({ b: 2, a: { y: 1, x: 2 } })).toBe(canonicalJson({ a: { x: 2, y: 1 }, b: 2 }));
+    const cyclic: Record<string, unknown> = { a: 1 };
+    cyclic.self = cyclic;
+    expect(canonicalJson(cyclic)).toBe('{"a":1,"self":"[Circular]"}');
+  });
+
+  test("normalizeCdpAnnotations maps CDP spelling to page API Hint spelling", () => {
+    expect(normalizeCdpAnnotations({ readOnly: true, consequential: false }, false)).toEqual({
+      readOnlyHint: true,
+      consequentialHint: false,
+      untrustedContentHint: false,
+      debugging: false,
+    });
+    expect(normalizeCdpAnnotations({ autosubmit: true }, true)).toEqual({ autosubmit: true });
+    expect(decodeCdpOutput("undefined")).toBeUndefined();
+    expect(decodeCdpOutput({ ok: true })).toEqual({ ok: true });
+  });
+});
+
+test.describe("CdpCollector hardening", () => {
+  class ScriptedSession implements CdpLikeSession {
+    handlers = new Map<string, Array<(p: any) => void>>();
+    removed: string[] = [];
+    onSend?: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+    async send(method: string, params?: Record<string, unknown>) {
+      if (this.onSend) {
+        const res = await this.onSend(method, params);
+        if (res !== undefined) return res;
+      }
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "F1", url: "http://top/" }, childFrames: [] } };
+      return {};
+    }
+    on(event: string, handler: (p: any) => void) {
+      this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]);
+    }
+    off(event: string, handler: (p: any) => void) {
+      this.removed.push(event);
+      this.handlers.set(
+        event,
+        (this.handlers.get(event) ?? []).filter((h) => h !== handler),
+      );
+    }
+    emit(event: string, params: any) {
+      for (const h of [...(this.handlers.get(event) ?? [])]) h(params);
+    }
+  }
+
+  test("concurrent invoke() calls with reversed provisional claims resolve without clobbering each other", async () => {
+    const calls: Array<{ call: RecordedCall; ours: boolean }> = [];
+    const session = new ScriptedSession();
+    const replies: Array<(v: { invocationId: string }) => void> = [];
+    session.onSend = async (method) => {
+      if (method === "WebMCP.invokeTool") {
+        return new Promise((resolve) => replies.push(resolve));
+      }
+      return undefined;
+    };
+    const collector = new CdpCollector(session, { onCall: (call, meta) => calls.push({ call, ours: meta.ours }) });
+    await collector.enable();
+    session.emit("WebMCP.toolsAdded", { tools: [{ name: "search", description: "", frameId: "F1" }] });
+
+    const p1 = collector.invoke("search", { q: "first" }, undefined, 1000, "fixture");
+    const p2 = collector.invoke("search", { q: "second" }, undefined, 1000, "fixture");
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Browser delivers inv-2 first (provisionally claimed by p1), then inv-1 (provisionally claimed by p2).
+    session.emit("WebMCP.toolInvoked", { toolName: "search", frameId: "F1", invocationId: "inv-2", input: '{"q":"second"}' });
+    session.emit("WebMCP.toolInvoked", { toolName: "search", frameId: "F1", invocationId: "inv-1", input: '{"q":"first"}' });
+
+    // Command responses arrive out of order: p2 gets inv-2 first, then p1 gets inv-1.
+    replies[1]({ invocationId: "inv-2" });
+    await new Promise((r) => setTimeout(r, 0));
+    replies[0]({ invocationId: "inv-1" });
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Both tools respond after rebinding.
+    session.emit("WebMCP.toolResponded", { invocationId: "inv-2", status: "Completed", output: { hit: 2 } });
+    session.emit("WebMCP.toolResponded", { invocationId: "inv-1", status: "Completed", output: "undefined" });
+
+    expect(await p2).toEqual({ ok: true, result: { hit: 2 }, error: undefined });
+    expect(await p1).toEqual({ ok: true, result: undefined, error: undefined });
+    expect(calls.every((c) => c.ours && c.call.via === "fixture")).toBe(true);
+    expect(calls.find((c) => c.call.args.q === "first")?.call.result).toBeUndefined();
+  });
+
+  test("disable() detaches listeners and rejects pending invocations", async () => {
+    const session = new ScriptedSession();
+    session.onSend = async (method) => (method === "WebMCP.invokeTool" ? { invocationId: "inv-1" } : undefined);
+    const collector = new CdpCollector(session);
+    await collector.enable();
+    session.emit("WebMCP.toolsAdded", { tools: [{ name: "slow", description: "", frameId: "F1" }] });
+    const pending = collector.invoke("slow", {}, undefined, 5000);
+    await new Promise((r) => setTimeout(r, 0));
+    await collector.disable();
+    await expect(pending).rejects.toThrow("CDP collector disabled");
+    expect(session.removed).toHaveLength(4);
+  });
+});
+
+test.describe("SPA navigation, mocks, canonical dedup, and contract polling", () => {
+  test("same-document pushState preserves registration timeline while full navigation resets it", async ({ page, webmcp }) => {
+    await page.goto("/");
+    await expect(webmcp).toHaveTool("search_products");
+    await page.evaluate(async () => {
+      history.pushState({}, "", "/spa-view");
+      await document.modelContext!.registerTool({
+        name: "spa_tool",
+        description: "Registered after pushState.",
+        inputSchema: { type: "object", properties: {} },
+        execute: async () => ({ ok: true }),
+      });
+    });
+    const spaTimeline = await webmcp.timeline();
+    const names = spaTimeline.events.filter((e) => e.type === "registered").map((e) => e.name);
+    expect(names).toContain("search_products");
+    expect(names).toContain("spa_tool");
+
+    await page.goto("/late.html");
+    const nextTimeline = await webmcp.timeline();
+    expect(nextTimeline.events.map((e) => e.name)).not.toContain("spa_tool");
+  });
+
+  test("mock() preserves null vs undefined results and rolls back on failure", async ({ page, webmcp }) => {
+    await page.goto("/");
+    await webmcp.mock("search_products", { result: null });
+    expect(await webmcp.call("search_products", { query: "hat" })).toBeNull();
+
+    await webmcp.mock("search_products", { result: undefined });
+    expect(await webmcp.call("search_products", { query: "hat" })).toBeUndefined();
+
+    // Failing to mock a declarative tool must not leave stale mock state.
+    await expect(webmcp.mock("subscribe_newsletter", { result: { ok: true } })).rejects.toThrow(/cannot be mocked/);
+    await webmcp.unmockAll();
+  });
+
+  test("deduplicates CDP and page observations with differently ordered argument keys and replays order-independently", async ({ page, webmcp }) => {
+    await page.goto("/");
+    const now = Date.now();
+    webmcp.record({ name: "add_to_cart", args: { quantity: 2, productId: 1 }, result: { total: 40 }, startedAt: now, durationMs: 5, via: "api" });
+    webmcp.record({
+      name: "add_to_cart",
+      args: { productId: 1, quantity: 2 },
+      result: { total: 40 },
+      startedAt: now + 10,
+      durationMs: 6,
+      via: "agent",
+      source: "cdp",
+    });
+    expect(webmcp.calls()).toHaveLength(1);
+    expect(webmcp.calls()[0].via).toBe("api");
+
+    await webmcp.replay(webmcp.calls(), { strict: true });
+    expect(await webmcp.call("add_to_cart", { quantity: 2, productId: 1 })).toEqual({ total: 40 });
+  });
+
+  test("toMatchToolContract attaches diff at most once on mismatch", async ({ page, webmcp }, testInfo) => {
+    const mode = testInfo.config.updateSnapshots;
+    test.skip(mode === "all" || mode === "changed", "mutates stored contract");
+    const snapPath = testInfo.snapshotPath("single-attach.json");
+    try {
+      await page.goto("/");
+      await webmcp.matchToolContract("single-attach.json");
+      await page.goto("/late.html");
+      await expect(async () => {
+        await expect.configure({ timeout: 450 })(webmcp).toMatchToolContract("single-attach.json");
+      }).rejects.toThrow(/Tool contract differs/);
+      const contractAttachments = testInfo.attachments.filter((a) => a.name === ATTACHMENTS.contract);
+      expect(contractAttachments).toHaveLength(1);
+    } finally {
+      rmSync(dirname(snapPath), { recursive: true, force: true });
+    }
+  });
+
+  test("toHaveTool on NativeWebMCP rethrows non-TimeoutError failures", async () => {
+    let calls = 0;
+    const flaky = {
+      tools: async () => {
+        calls++;
+        if (calls === 1) return [];
+        const err = new Error("Target page, context or browser has been closed");
+        err.name = "TargetClosedError";
+        throw err;
+      },
+      callTool: async () => undefined,
+    };
+    await expect(expect.configure({ timeout: 500 })(flaky).toHaveTool("missing")).rejects.toThrow(/Target page/);
+  });
+});
+
+test.describe("smoke and reporter hardening", () => {
+  test("requestFilter ignores stateful /g regex lastIndex and runSmoke isolates watch errors", async () => {
+    const filter = requestFilter([/\/track\//g])!;
+    expect(filter({ method: "POST", url: "https://shop.test/track/a" })).toBe(true);
+    expect(filter({ method: "POST", url: "https://shop.test/track/b" })).toBe(true);
+
+    const tool: ToolSnapshot = {
+      name: "ping",
+      description: "Ping",
+      inputSchema: { type: "object", properties: {} },
+      annotations: { readOnlyHint: true },
+      origin: "https://shop.test",
+      frame: 0,
+      source: "imperative",
+    };
+    let reads = 0;
+    await expect(
+      runSmoke(
+        [tool],
+        async () => ({ ok: true }),
+        { kinds: ["valid-minimal"] },
+        () => {
+          reads++;
+          if (reads > 1) throw new Error("page closed");
+          return "https://shop.test/";
+        },
+      ),
+    ).rejects.toThrow("page closed");
+  });
+
+  test("reporter reads disk-backed attachment paths and deduplicates retried tests", () => {
+    const dir = mkdtempSync(join(tmpdir(), "webmcp-report-hardening-"));
+    const reporter = new Reporter({ outputDir: dir });
+    reporter.onBegin({ rootDir: "/" } as never);
+    const snapPath = join(dir, "snap.json");
+    const callsPath1 = join(dir, "calls-1.json");
+    const callsPath2 = join(dir, "calls-2.json");
+    const tool = {
+      name: "search",
+      description: "Search products.",
+      inputSchema: { type: "object", properties: { q: { type: "string" } } },
+      origin: "http://localhost:4173",
+      frame: 0,
+      source: "imperative",
+    };
+    writeFileSync(snapPath, JSON.stringify([tool]));
+    writeFileSync(callsPath1, JSON.stringify([{ name: "search", args: { q: "first-attempt" }, startedAt: 1, durationMs: 1, via: "fixture" }]));
+    writeFileSync(callsPath2, JSON.stringify([{ name: "search", args: { q: "retry-attempt" }, startedAt: 2, durationMs: 1, via: "fixture" }]));
+
+    // Simulate a retried test with the same test.id: only the final attempt should be counted.
+    reporter.onTestEnd(
+      { id: "test-1", title: "flaky" } as never,
+      {
+        attachments: [
+          { name: ATTACHMENTS.toolSnapshots, contentType: "application/json", path: snapPath },
+          { name: ATTACHMENTS.calls, contentType: "application/json", path: callsPath1 },
+        ],
+      } as never,
+    );
+    reporter.onTestEnd(
+      { id: "test-1", title: "flaky" } as never,
+      {
+        attachments: [
+          { name: ATTACHMENTS.toolSnapshots, contentType: "application/json", path: snapPath },
+          { name: ATTACHMENTS.calls, contentType: "application/json", path: callsPath2 },
+        ],
+      } as never,
+    );
+    reporter.onEnd();
+    const coverage = JSON.parse(readFileSync(join(dir, "coverage.json"), "utf8"));
+    expect(coverage.tools[0]).toMatchObject({ name: "search", calls: 1 });
+    const docs = readFileSync(join(dir, "TOOLS.md"), "utf8");
+    expect(docs).toContain("retry-attempt");
+    expect(docs).not.toContain("first-attempt");
+  });
+});

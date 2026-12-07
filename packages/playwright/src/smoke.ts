@@ -60,7 +60,8 @@ function originOf(url: string): string | undefined {
 export function requestFilter(ignore: SmokeOptions["ignoreRequests"]): ((request: SmokeRequest) => boolean) | undefined {
   if (typeof ignore === "function") return ignore;
   if (!ignore?.length) return undefined;
-  const patterns = ignore.map((p) => (typeof p === "string" ? globToRegExp(p) : p));
+  // Strip global/sticky flags so lastIndex never mutates across consecutive request checks.
+  const patterns = ignore.map((p) => (typeof p === "string" ? globToRegExp(p) : new RegExp(p.source, p.flags.replace(/[gy]/g, ""))));
   return (request) => patterns.some((p) => p.test(request.url));
 }
 
@@ -118,13 +119,16 @@ export function watchPage(page: Page): SmokeWatch {
         // call resolves: the page has sent it, but the browser's event for it has not reached Playwright,
         // which takes longer when the request is routed or the machine is busy. A round trip to the page
         // is not enough on its own, so keep listening until no request has arrived for a quiet period.
-        await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0))).catch(() => {});
-        const deadline = Date.now() + SETTLE_MAX_MS;
-        for (let count = -1; seen.length !== count && Date.now() < deadline;) {
-          count = seen.length;
-          await new Promise((resolve) => setTimeout(resolve, SETTLE_QUIET_MS));
+        try {
+          await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0))).catch(() => {});
+          const deadline = Date.now() + SETTLE_MAX_MS;
+          for (let count = -1; seen.length !== count && Date.now() < deadline;) {
+            count = seen.length;
+            await new Promise((resolve) => setTimeout(resolve, SETTLE_QUIET_MS));
+          }
+        } finally {
+          context.off("request", onRequest);
         }
-        context.off("request", onRequest);
         return seen;
       };
     },
@@ -157,11 +161,12 @@ export async function runSmoke(
   const kinds = new Set(options.kinds ?? ["valid-minimal", "valid-full", "boundary", "invalid"]);
   const runs: SmokeRun[] = [];
   for (const tool of selected) {
+    const watchRequests = isReadOnlyTool(tool) ? requests : undefined;
     for (const generated of generateArguments(tool.inputSchema, options)) {
       if (!kinds.has(generated.kind)) continue;
       const startedAt = Date.now();
       const before = currentUrl?.();
-      const stopRequests = requests?.();
+      const stopRequests = watchRequests?.();
       const observed = async () => {
         // Stop recording first, so the listener comes off even if reading the URL throws.
         const seen = await stopRequests?.();
@@ -180,34 +185,28 @@ export async function runSmoke(
           ...(writes?.length ? { writes } : {}),
         };
       };
+      let ok = true;
+      let result: unknown;
+      let error: string | undefined;
       try {
-        const result = await call(tool.name, generated.args);
-        const durationMs = Date.now() - startedAt;
-        runs.push({
-          tool: tool.name,
-          kind: generated.kind,
-          label: generated.label,
-          args: generated.args,
-          annotations: tool.annotations ?? null,
-          ok: true,
-          result,
-          durationMs,
-          ...(await observed()),
-        });
+        result = await call(tool.name, generated.args);
       } catch (err) {
-        const durationMs = Date.now() - startedAt;
-        runs.push({
-          tool: tool.name,
-          kind: generated.kind,
-          label: generated.label,
-          args: generated.args,
-          annotations: tool.annotations ?? null,
-          ok: false,
-          error: String((err as Error)?.message ?? err),
-          durationMs,
-          ...(await observed()),
-        });
+        ok = false;
+        error = String((err as Error)?.message ?? err);
       }
+      const durationMs = Date.now() - startedAt;
+      const extra = await observed();
+      runs.push({
+        tool: tool.name,
+        kind: generated.kind,
+        label: generated.label,
+        args: generated.args,
+        annotations: tool.annotations ?? null,
+        ok,
+        ...(ok ? { result } : { error }),
+        durationMs,
+        ...extra,
+      });
     }
   }
   return { ...judgeRuns(runs, options), skipped: skipped.map((t) => t.name) };

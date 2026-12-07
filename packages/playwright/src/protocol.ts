@@ -1,0 +1,57 @@
+import type { CdpAnnotations } from "./cdp.js";
+
+/**
+ * Recursive key-sorted JSON serialization for order-independent comparison of
+ * tool arguments across CDP (`base::Value::Dict` alphabetical keys) and JS
+ * objects (insertion order). Handles cycles safely without throwing.
+ */
+export function canonicalJson(value: unknown, seen = new Set<object>()): string {
+  if (value === null || typeof value !== "object") {
+    const encoded = JSON.stringify(value);
+    return encoded === undefined ? "null" : encoded;
+  }
+  if (seen.has(value)) return '"[Circular]"';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return "[" + value.map((item) => (item === undefined ? "null" : canonicalJson(item, seen))).join(",") + "]";
+    }
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return "{" + entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v, seen)}`).join(",") + "}";
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/**
+ * Normalize CDP annotation names (which omit the `"Hint"` suffix) to the page
+ * API's spelling (`readOnlyHint`, `consequentialHint`, `untrustedContentHint`).
+ */
+export function normalizeCdpAnnotations(annotations: CdpAnnotations | undefined, declarative: boolean): Record<string, unknown> | undefined {
+  if (!annotations) return undefined;
+  if (declarative) return { autosubmit: Boolean(annotations.autosubmit) };
+  return {
+    readOnlyHint: Boolean(annotations.readOnly),
+    consequentialHint: Boolean(annotations.consequential),
+    untrustedContentHint: Boolean(annotations.untrustedContent),
+    debugging: Boolean(annotations.debugging),
+  };
+}
+
+/**
+ * Decode CDP `toolResponded.output`: Chrome sends the literal string
+ * `"undefined"` when a tool returns no value.
+ */
+export function decodeCdpOutput(output: unknown): unknown {
+  return output === "undefined" ? undefined : output;
+}
+
+export function safeOrigin(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "null";
+  }
+}

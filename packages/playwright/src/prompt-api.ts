@@ -139,6 +139,8 @@ export async function runPromptApiInPage(api: PageApi, options: SerializableRunO
   // Chromium's LanguageModelToolDeclaration is name, description and inputSchema; there is no execute member.
   const declarations = listed.map((tool) => ({ name: tool.name, description: tool.description ?? "", inputSchema: schemaOf(tool) }));
 
+  const controller = new AbortController();
+
   async function execute(name: string, args: Record<string, unknown>): Promise<{ ok: true; value: unknown } | { ok: false; error: string }> {
     const startedAt = Date.now();
     const record = (outcome: { result: unknown } | { error: string }) =>
@@ -148,7 +150,7 @@ export async function runPromptApiInPage(api: PageApi, options: SerializableRunO
       record({ error });
       return { ok: false, error };
     }
-    const outcome = await api.execute(name, args ?? {});
+    const outcome = await api.execute(name, args ?? {}, { signal: controller.signal });
     if (!outcome.ok) {
       record({ error: outcome.error });
       return { ok: false, error: outcome.error };
@@ -194,7 +196,6 @@ export async function runPromptApiInPage(api: PageApi, options: SerializableRunO
     return { ...result, status: "unavailable", reason: `availability() failed: ${String((err as Error)?.message ?? err)}` };
   }
 
-  const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs);
   let session: any;
   try {
@@ -307,8 +308,14 @@ export class PromptApiHarness implements AgentRunner {
   /** Send one or more user prompts to the on-device model with the page's tools offered. */
   async run(options: PromptApiRunOptions | string): Promise<PromptApiRunResult> {
     const given = typeof options === "string" ? { prompts: [options] } : options;
-    // Offer the model every tool the fixture can see; the in-page list may need a moment to catch up.
-    const known = (await this.webmcp.tools()).map((t) => t.name).filter((name) => !given.toolNames || given.toolNames.includes(name));
+    // Wait for the top frame's own tools; child/cross-origin iframes may not appear in top-frame
+    // getTools() (especially on Chrome 161+ where each frame lists only its own tools), so waiting
+    // on them would stall every run for waitForToolsMs.
+    const snap = await this.webmcp.snapshot();
+    const known = snap.tools
+      .filter((t) => t.frame === 0)
+      .map((t) => t.name)
+      .filter((name) => !given.toolNames || given.toolNames.includes(name));
     const opts = normalizeRunOptions({ expectedTools: known, ...given });
     const result = await inPage(this.webmcp.page, runPromptApiInPage, opts);
     const missing = known.filter((name) => !result.toolsOffered.includes(name));

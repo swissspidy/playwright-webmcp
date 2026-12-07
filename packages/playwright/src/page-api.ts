@@ -96,8 +96,12 @@ export function installPageApi(): void {
     return listed ?? [];
   }
 
+  const abortTombstones: string[] = [];
+
   async function findTool(name: string): Promise<PageTool | undefined> {
-    return (await listTools()).find((t) => t.name === name);
+    const matches = (await listTools()).filter((t) => t.name === name);
+    if (matches.length <= 1) return matches[0];
+    return matches.find((t) => (t as { source?: unknown }).source === window) ?? matches.find((t) => (t as { source?: unknown }).source !== null) ?? matches[0];
   }
 
   async function execute(name: string, args: Record<string, unknown>, options: PageExecuteOptions = {}): Promise<PageExecuteOutcome> {
@@ -127,7 +131,14 @@ export function installPageApi(): void {
   function abort(token: string): void {
     const controller = aborts[token];
     if (controller instanceof AbortController) controller.abort();
-    else aborts[token] = "aborted";
+    else if (controller === undefined) {
+      aborts[token] = "aborted";
+      abortTombstones.push(token);
+      while (abortTombstones.length > 200) {
+        const oldest = abortTombstones.shift()!;
+        if (aborts[oldest] === "aborted") delete aborts[oldest];
+      }
+    }
   }
 
   const api: PageApi = {
