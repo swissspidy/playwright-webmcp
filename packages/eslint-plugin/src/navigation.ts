@@ -51,29 +51,46 @@ function isParameter(identifier: ESTree.Identifier, sourceCode: SourceCode): boo
   return findVariable(identifier, sourceCode)?.defs.some((def) => def.type === "Parameter") ?? false;
 }
 
+type ScopeLike = { type?: string; upper?: ScopeLike | null };
+
+/** Nearest enclosing function/module/global execution scope (ignoring block-level scopes). */
+function executionScope(scope: ScopeLike | null | undefined): ScopeLike | null {
+  let cur: ScopeLike | null = scope ?? null;
+  while (cur && cur.type !== "function" && cur.type !== "module" && cur.type !== "global" && cur.type !== "class-static-block") {
+    cur = cur.upper ?? null;
+  }
+  return cur;
+}
+
 /**
  * `location`, `window.location`, `document.location`: the browser's own object. Not `args.location`,
  * a `location` parameter, or a local `const location = ...` variable holding unrelated data.
+ * When `allowAlias` is false (bare assignment target), local bindings are never treated as browser location.
  */
-function isLocation(node: Node, sourceCode: SourceCode, seen = new Set<string>()): boolean {
+function isLocation(node: Node, sourceCode: SourceCode, seen = new Set<string>(), allowAlias = true): boolean {
   const n = unwrap(node);
   if (n.type === "Identifier") {
     if (seen.has(n.name)) return false;
     const variable = findVariable(n, sourceCode);
     if (variable && variable.defs.length > 0) {
+      if (!allowAlias) return false;
       // A local binding only refers to browser location if it aliases `window.location` / `document.location`
-      // and has not been reassigned before this use site.
+      // and is not reassigned before this use (or across a different function scope).
       if (variable.defs.length === 1) {
         const def = variable.defs[0];
+        const useRef = variable.references.find((ref) => ref.identifier === n);
+        const useExecScope = executionScope(useRef?.from as ScopeLike | undefined);
         const usePos = (n as { range?: [number, number] }).range?.[0];
-        const reassignedBeforeUse = variable.references.some((ref) => {
+        const reassigned = variable.references.some((ref) => {
           if (!ref.isWrite() || ref.identifier === def.name) return false;
+          const writeExecScope = executionScope(ref.from as ScopeLike | undefined);
+          if (!useExecScope || !writeExecScope || writeExecScope !== useExecScope) return true;
           const writePos = (ref.identifier as { range?: [number, number] }).range?.[0];
           return usePos === undefined || writePos === undefined || writePos < usePos;
         });
-        if (!reassignedBeforeUse && def.type === "Variable" && def.node.type === "VariableDeclarator" && def.node.init) {
+        if (!reassigned && def.type === "Variable" && def.node.type === "VariableDeclarator" && def.node.init) {
           seen.add(n.name);
-          return isLocation(def.node.init as Node, sourceCode, seen);
+          return isLocation(def.node.init as Node, sourceCode, seen, true);
         }
       }
       return false;
@@ -89,7 +106,7 @@ function isLocation(node: Node, sourceCode: SourceCode, seen = new Set<string>()
 function navigationAt(node: Node, sourceCode: SourceCode): string | undefined {
   if (node.type === "AssignmentExpression") {
     const left = unwrap(node.left as Node);
-    if (isLocation(left, sourceCode)) return "assigns location";
+    if (isLocation(left, sourceCode, new Set(), false)) return "assigns location";
     if (left.type === "MemberExpression" && isLocation(left.object as Node, sourceCode)) {
       const prop = lastName(left);
       if (prop && LOCATION_PROPS.has(prop)) return `sets location.${prop}`;
