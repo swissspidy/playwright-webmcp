@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { UsageError, findingsAtOrAbove, toGitHubAnnotations, type Severity } from "@swissspidy/webmcp-lint";
 import { audit, renderMarkdown, type AuditReport } from "./index.js";
@@ -71,10 +72,15 @@ function normalizeArgv(argv: string[]): string[] {
 
 export function parseHeaders(specs: string[]): Record<string, string> {
   const out: Record<string, string> = {};
+  const byLower = new Map<string, string>();
   for (const spec of specs) {
     const colon = spec.indexOf(":");
     const name = colon > 0 ? spec.slice(0, colon).trim() : "";
     if (!name) fail(`--header expects "Name: value", got ${JSON.stringify(spec)}`);
+    const lower = name.toLowerCase();
+    const prev = byLower.get(lower);
+    if (prev && prev !== name) delete out[prev];
+    byLower.set(lower, name);
     out[name] = spec.slice(colon + 1).trim();
   }
   return out;
@@ -204,14 +210,25 @@ async function main(): Promise<number> {
   return failedPages.length || findingsAtOrAbove(report.findings, failOn as Severity | "never").length ? 1 : 0;
 }
 
-try {
-  process.exitCode = await main();
-} catch (err) {
-  if (err instanceof UsageError) {
-    console.error(`webmcp-audit: ${err.message}\n`);
-    console.error(HELP);
-    process.exitCode = 2;
-  } else {
-    throw err;
+function isMainModule(): boolean {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
+  try {
+    process.exitCode = await main();
+  } catch (err) {
+    if (err instanceof UsageError) {
+      console.error(`webmcp-audit: ${err.message}\n`);
+      console.error(HELP);
+      process.exitCode = 2;
+    } else {
+      throw err;
+    }
   }
 }
