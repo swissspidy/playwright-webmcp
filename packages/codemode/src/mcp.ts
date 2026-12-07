@@ -233,8 +233,12 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
           clearTimeout(timer);
         }
         if (!useWriteCallback && outEvents.off) await new Promise((r) => setTimeout(r, 0));
-        outEvents.off?.("error", onOutputClosed);
         outEvents.off?.("close", onOutputClosed);
+        if (pendingWrites.size) {
+          void Promise.allSettled([...pendingWrites]).finally(() => outEvents.off?.("error", onOutputClosed));
+        } else {
+          outEvents.off?.("error", onOutputClosed);
+        }
         resolve();
       })();
     };
