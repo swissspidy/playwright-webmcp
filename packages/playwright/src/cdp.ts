@@ -249,6 +249,13 @@ export class CdpCollector {
       throw err;
     }
     this.dropUnconfirmed(ticket);
+    this.unqueue(ticket);
+    if (!this.enabled) {
+      this.release(ticket);
+      this.flushHeldFor(name);
+      void this.cancelInvocation(invocationId);
+      throw new Error("CDP collector disabled");
+    }
     if (ticket.invocationId !== undefined && ticket.invocationId !== invocationId) {
       // The events that claimed this ticket belonged to another invocation of the same tool
       // (another concurrent invoke(), another client's, or the browser's own agent) that landed first.

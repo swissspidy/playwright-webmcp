@@ -308,12 +308,11 @@ export class PromptApiHarness implements AgentRunner {
   /** Send one or more user prompts to the on-device model with the page's tools offered. */
   async run(options: PromptApiRunOptions | string): Promise<PromptApiRunResult> {
     const given = typeof options === "string" ? { prompts: [options] } : options;
-    // Wait for the top frame's own tools; child/cross-origin iframes may not appear in top-frame
-    // getTools() (especially on Chrome 161+ where each frame lists only its own tools), so waiting
-    // on them would stall every run for waitForToolsMs.
+    // Wait for tools in top and same-origin frames (excluding cross-origin iframes that
+    // top-frame getTools() never lists without fromOrigins).
     const snap = await this.webmcp.snapshot();
     const known = snap.tools
-      .filter((t) => t.frame === 0)
+      .filter((t) => !snap.frames[t.frame]?.crossOriginFromTop)
       .map((t) => t.name)
       .filter((name) => !given.toolNames || given.toolNames.includes(name));
     const opts = normalizeRunOptions({ expectedTools: known, ...given });

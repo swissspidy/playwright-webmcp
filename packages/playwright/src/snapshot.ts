@@ -91,10 +91,8 @@ export async function collectSnapshot(page: Page, cdp: CdpCollector | undefined)
       const refreshed = await Promise.all(lagging.map((i) => collectInFrame(frames[i], getToolsTimeoutMs)));
       for (let j = 0; j < lagging.length; j++) results[lagging[j]] = refreshed[j];
     }
-    if (retried) {
+    if (retried || !indexed || indexed.frameIds.some((id) => id === undefined)) {
       await cdp.refreshFrames();
-      indexed = indexRegistry(frames, cdp);
-    } else if (!indexed) {
       indexed = indexRegistry(frames, cdp);
     }
   }

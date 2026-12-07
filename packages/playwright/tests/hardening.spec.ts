@@ -1,26 +1,26 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { RecordedCall, ToolSnapshot } from "@swissspidy/webmcp-lint";
+import { serializeContract, type RecordedCall, type ToolSnapshot } from "@swissspidy/webmcp-lint";
 import { CdpCollector, type CdpLikeSession } from "../src/cdp.js";
 import { ATTACHMENTS, expect, requestFilter, runSmoke, test } from "../src/index.js";
 import { canonicalJson, decodeCdpOutput, normalizeCdpAnnotations } from "../src/protocol.js";
 import Reporter from "../src/reporter.js";
 
 test.describe("protocol helpers", () => {
-  test("canonicalJson sorts nested keys and handles circular structures", () => {
+  test("canonicalJson sorts nested keys, preserves sparse arrays and toJSON values, and handles circular structures", () => {
     expect(canonicalJson({ b: 2, a: { y: 1, x: 2 } })).toBe(canonicalJson({ a: { x: 2, y: 1 }, b: 2 }));
+    expect(canonicalJson({ items: Array(1) })).toBe('{"items":[null]}');
+    expect(canonicalJson({ when: new Date("2026-01-01T00:00:00.000Z") })).toBe('{"when":"2026-01-01T00:00:00.000Z"}');
     const cyclic: Record<string, unknown> = { a: 1 };
     cyclic.self = cyclic;
     expect(canonicalJson(cyclic)).toBe('{"a":1,"self":"[Circular]"}');
   });
 
-  test("normalizeCdpAnnotations maps CDP spelling to page API Hint spelling", () => {
+  test("normalizeCdpAnnotations maps CDP spelling to page API Hint spelling without fabricating omitted hints", () => {
     expect(normalizeCdpAnnotations({ readOnly: true, consequential: false }, false)).toEqual({
       readOnlyHint: true,
       consequentialHint: false,
-      untrustedContentHint: false,
-      debugging: false,
     });
     expect(normalizeCdpAnnotations({ autosubmit: true }, true)).toEqual({ autosubmit: true });
     expect(decodeCdpOutput("undefined")).toBeUndefined();
@@ -167,18 +167,27 @@ test.describe("SPA navigation, mocks, canonical dedup, and contract polling", ()
   test("toMatchToolContract attaches diff at most once on mismatch", async ({ page, webmcp }, testInfo) => {
     const mode = testInfo.config.updateSnapshots;
     test.skip(mode === "all" || mode === "changed", "mutates stored contract");
-    const snapPath = testInfo.snapshotPath("single-attach.json");
+    const snapName = `single-attach-${process.pid}-${Date.now()}.json`;
+    const snapPath = testInfo.snapshotPath(snapName);
+    const snapDir = dirname(snapPath);
     try {
       await page.goto("/");
-      await webmcp.matchToolContract("single-attach.json");
+      await expect(webmcp).toHaveTool("search_products");
+      mkdirSync(snapDir, { recursive: true });
+      writeFileSync(snapPath, serializeContract(await webmcp.contract()));
       await page.goto("/late.html");
       await expect(async () => {
-        await expect.configure({ timeout: 450 })(webmcp).toMatchToolContract("single-attach.json");
+        await expect.configure({ timeout: 450 })(webmcp).toMatchToolContract(snapName);
       }).rejects.toThrow(/Tool contract differs/);
       const contractAttachments = testInfo.attachments.filter((a) => a.name === ATTACHMENTS.contract);
       expect(contractAttachments).toHaveLength(1);
     } finally {
-      rmSync(dirname(snapPath), { recursive: true, force: true });
+      rmSync(snapPath, { force: true });
+      try {
+        rmdirSync(snapDir);
+      } catch {
+        // Leave the directory intact if other snapshot files exist in it.
+      }
     }
   });
 

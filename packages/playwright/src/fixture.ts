@@ -224,10 +224,20 @@ export class WebMCP {
     this.mocks.set(name, impl);
     try {
       const owner = knownOwner ?? (await this.ownerFrame(name));
-      await owner.evaluate((toolName) => (window as unknown as Record<string, any>).__webmcpInstallMock(toolName), name);
+      try {
+        await owner.evaluate((toolName) => (window as unknown as Record<string, any>).__webmcpInstallMock(toolName), name);
+      } catch (err) {
+        if (!knownOwner) throw err;
+        // Cached owner frame may have navigated or detached while an earlier mock installed; re-resolve once.
+        const freshOwner = await this.ownerFrame(name);
+        if (freshOwner === owner) throw err;
+        await freshOwner.evaluate((toolName) => (window as unknown as Record<string, any>).__webmcpInstallMock(toolName), name);
+      }
     } catch (err) {
-      if (prev === undefined) this.mocks.delete(name);
-      else this.mocks.set(name, prev);
+      if (this.mocks.get(name) === impl) {
+        if (prev === undefined) this.mocks.delete(name);
+        else this.mocks.set(name, prev);
+      }
       throw err;
     }
   }

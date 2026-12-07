@@ -68,7 +68,7 @@ export class ObservationStore {
       const event: ToolEvent = {
         type: entry.type as ToolEvent["type"],
         name: String(entry.name),
-        at: this.normalizeAt(isTop, timeOrigin, Number(entry.at)),
+        at: Number(entry.at),
         frameUrl: String(entry.frameUrl),
       };
       this.toolEvents.push(event);

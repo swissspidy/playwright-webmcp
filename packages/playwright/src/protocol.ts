@@ -6,6 +6,9 @@ import type { CdpAnnotations } from "./cdp.js";
  * objects (insertion order). Handles cycles safely without throwing.
  */
 export function canonicalJson(value: unknown, seen = new Set<object>()): string {
+  if (value !== null && typeof value === "object" && typeof (value as { toJSON?: unknown }).toJSON === "function") {
+    value = (value as { toJSON: () => unknown }).toJSON();
+  }
   if (value === null || typeof value !== "object") {
     const encoded = JSON.stringify(value);
     return encoded === undefined ? "null" : encoded;
@@ -14,7 +17,12 @@ export function canonicalJson(value: unknown, seen = new Set<object>()): string 
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      return "[" + value.map((item) => (item === undefined ? "null" : canonicalJson(item, seen))).join(",") + "]";
+      const items: string[] = [];
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i];
+        items.push(item === undefined ? "null" : canonicalJson(item, seen));
+      }
+      return "[" + items.join(",") + "]";
     }
     const entries = Object.entries(value as Record<string, unknown>)
       .filter(([, v]) => v !== undefined)
@@ -27,17 +35,21 @@ export function canonicalJson(value: unknown, seen = new Set<object>()): string 
 
 /**
  * Normalize CDP annotation names (which omit the `"Hint"` suffix) to the page
- * API's spelling (`readOnlyHint`, `consequentialHint`, `untrustedContentHint`).
+ * API's spelling (`readOnlyHint`, `consequentialHint`, `untrustedContentHint`),
+ * preserving omitted hints as undefined.
  */
 export function normalizeCdpAnnotations(annotations: CdpAnnotations | undefined, declarative: boolean): Record<string, unknown> | undefined {
   if (!annotations) return undefined;
-  if (declarative) return { autosubmit: Boolean(annotations.autosubmit) };
-  return {
-    readOnlyHint: Boolean(annotations.readOnly),
-    consequentialHint: Boolean(annotations.consequential),
-    untrustedContentHint: Boolean(annotations.untrustedContent),
-    debugging: Boolean(annotations.debugging),
-  };
+  const out: Record<string, unknown> = {};
+  if (declarative) {
+    if (annotations.autosubmit !== undefined) out.autosubmit = Boolean(annotations.autosubmit);
+  } else {
+    if (annotations.readOnly !== undefined) out.readOnlyHint = Boolean(annotations.readOnly);
+    if (annotations.consequential !== undefined) out.consequentialHint = Boolean(annotations.consequential);
+    if (annotations.untrustedContent !== undefined) out.untrustedContentHint = Boolean(annotations.untrustedContent);
+    if (annotations.debugging !== undefined) out.debugging = Boolean(annotations.debugging);
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 /**
