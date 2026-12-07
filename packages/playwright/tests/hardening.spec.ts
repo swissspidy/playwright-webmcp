@@ -366,5 +366,30 @@ test.describe("smoke and reporter hardening", () => {
     expect(res.reason).toContain("30 ms");
     expect(res.responses).toEqual(["late answer"]);
     expect(res.calls).toEqual([call]);
+
+    const lateError = await runAgent(
+      fakeWebmcp,
+      {
+        async run() {
+          await new Promise((r) => setTimeout(r, 80));
+          return { status: "error" as const, reason: "late boom", responses: ["partial"], calls: [call], toolsOffered: ["search"] };
+        },
+      },
+      { prompts: ["Find hats"], timeoutMs: 30 },
+    );
+    expect(lateError.status).toBe("timeout");
+    expect(lateError.calls).toEqual([call]);
+
+    const lateThrow = await runAgent(
+      fakeWebmcp,
+      {
+        async run() {
+          await new Promise((r) => setTimeout(r, 80));
+          throw new Error("late rejection");
+        },
+      },
+      { prompts: ["Find hats"], timeoutMs: 30 },
+    );
+    expect(lateThrow.status).toBe("timeout");
   });
 });

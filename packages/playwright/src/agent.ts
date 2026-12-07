@@ -148,11 +148,12 @@ export async function runAgent(webmcp: WebMCP, agent: EvalAgent, options: AgentR
   const result: AgentRunResult = { status: "ok", responses: [], calls: [], toolsOffered: [] };
   let ownCalls: AgentCall[] | undefined;
   const race = <T>(p: Promise<T>) => Promise.race([p, aborted]);
+  let runnerDeadline: number | undefined;
   try {
     if (typeof agent !== "function" && typeof (agent as AgentRunner).run === "function") {
       // Give the runner a short grace window past its own timeoutMs so its structured timeout result
       // (with partial calls/responses) lands first while a hung runner is still bounded.
-      const deadline = Date.now() + timeoutMs;
+      runnerDeadline = performance.now() + timeoutMs;
       startClock(timeoutMs + 1000);
       const ran = await race((agent as AgentRunner).run({ ...opts, timeoutMs }));
       result.status = ran.status;
@@ -162,7 +163,7 @@ export async function runAgent(webmcp: WebMCP, agent: EvalAgent, options: AgentR
       // A runner reports its own calls (the Prompt API harness records what the model did in the page);
       // natively the CDP collector sees those executions too, so reading the fixture back would count them twice.
       if (Array.isArray(ran.calls)) ownCalls = ran.calls;
-      if (Date.now() > deadline && result.status === "ok") {
+      if (performance.now() > runnerDeadline && result.status !== "timeout") {
         result.status = "timeout";
         result.reason = `Agent run exceeded ${timeoutMs} ms`;
       }
@@ -200,8 +201,9 @@ export async function runAgent(webmcp: WebMCP, agent: EvalAgent, options: AgentR
       result.reason = String((controller.signal.reason as Error)?.message ?? controller.signal.reason);
     }
   } catch (err) {
-    result.status = controller.signal.aborted ? "timeout" : "error";
-    result.reason = String((err as Error)?.message ?? err);
+    const timedOut = controller.signal.aborted || (runnerDeadline !== undefined && performance.now() > runnerDeadline);
+    result.status = timedOut ? "timeout" : "error";
+    result.reason = timedOut && !controller.signal.aborted ? `Agent run exceeded ${timeoutMs} ms` : String((err as Error)?.message ?? err);
   } finally {
     clearTimeout(timer);
   }

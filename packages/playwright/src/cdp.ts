@@ -169,7 +169,14 @@ export class CdpCollector {
       this.options.onCall?.({ ...entry.call, via: "agent" }, { ours: false });
     }
     for (const ticket of active) ticket.reject?.(err);
-    await Promise.allSettled(confirmedIds.map((id) => this.cancelInvocation(id)));
+    if (confirmedIds.length) {
+      let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled(confirmedIds.map((id) => this.cancelInvocation(id))),
+        new Promise<void>((r) => (cancelTimer = setTimeout(r, 1000))),
+      ]);
+      clearTimeout(cancelTimer);
+    }
     try {
       await this.session.send("WebMCP.disable");
     } catch {
