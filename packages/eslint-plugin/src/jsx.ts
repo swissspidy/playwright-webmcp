@@ -108,32 +108,37 @@ function spreadMaySet(el: JSXOpeningElementNode, name: string): boolean {
 
 const CONDITIONAL_NODES = new Set(["ConditionalExpression", "LogicalExpression", "IfStatement", "SwitchStatement", "SwitchCase"]);
 
-function* elementsWithContext(node: unknown, conditional = false, seen = new Set<unknown>()): Generator<{ el: JSXElementNode; conditional: boolean }> {
+function* elementsWithContext(
+  node: unknown,
+  conditional = false,
+  inComponent = false,
+  seen = new Set<unknown>(),
+): Generator<{ el: JSXElementNode; conditional: boolean; inComponent: boolean }> {
   if (!node || typeof node !== "object" || seen.has(node)) return;
   seen.add(node);
   if (Array.isArray(node)) {
-    for (const item of node) yield* elementsWithContext(item, conditional, seen);
+    for (const item of node) yield* elementsWithContext(item, conditional, inComponent, seen);
     return;
   }
   const record = node as Record<string, unknown>;
   if (record.type === "JSXElement") {
     const el = record as unknown as JSXElementNode;
-    yield { el, conditional };
+    yield { el, conditional, inComponent };
     if (tagName(el) === "form") return;
-    // Children of a custom component may not render at runtime, so mark nested targets conditional.
-    yield* elementsWithContext(el.children, conditional || isComponentElement(el), seen);
+    // Children of a custom component may be transformed or omitted at runtime.
+    yield* elementsWithContext(el.children, conditional, inComponent || isComponentElement(el), seen);
     return;
   }
   const nextConditional = conditional || (typeof record.type === "string" && CONDITIONAL_NODES.has(record.type));
   for (const [key, value] of Object.entries(record)) {
     if (key === "parent" || key === "loc" || key === "range") continue;
-    if (value && typeof value === "object") yield* elementsWithContext(value, nextConditional, seen);
+    if (value && typeof value === "object") yield* elementsWithContext(value, nextConditional, inComponent, seen);
   }
 }
 
 /** JSX elements inside a node, in document order, not descending into nested forms. */
 export function* elementsWithin(node: unknown, seen = new Set<unknown>()): Generator<JSXElementNode> {
-  for (const { el } of elementsWithContext(node, false, seen)) yield el;
+  for (const { el } of elementsWithContext(node, false, false, seen)) yield el;
 }
 
 const SKIPPED_TYPES = new Set(["submit", "button", "reset", "hidden", "image"]);
@@ -225,32 +230,34 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
   let root = el as JSXElementNode & { parent?: { type?: string } };
   while (root.parent?.type === "JSXElement" || root.parent?.type === "JSXFragment") root = root.parent as typeof root;
   if (root !== el) {
-    for (const { el: outer, conditional } of elementsWithContext((root as { children?: unknown[] }).children ?? [])) {
+    for (const { el: outer, conditional, inComponent } of elementsWithContext((root as { children?: unknown[] }).children ?? [])) {
+      const uncertain = conditional || inComponent;
       const outerId = attribute(outer.openingElement, "id", resolve);
       if (typeof outerId === "string") {
-        const text = conditional ? DYNAMIC : elementText(outer, resolve);
+        const text = uncertain ? DYNAMIC : elementText(outer, resolve);
         if (text !== undefined) textById.set(outerId, text);
       }
       if (tagName(outer) !== "label") continue;
       const htmlFor = attribute(outer.openingElement, "htmlFor", resolve) ?? attribute(outer.openingElement, "for", resolve);
       if (typeof htmlFor !== "string") continue;
       labelledIds.add(htmlFor);
-      const text = conditional ? DYNAMIC : staticText(outer.children, resolve);
+      const text = uncertain ? DYNAMIC : staticText(outer.children, resolve);
       if (text !== undefined) labelTexts.set(htmlFor, text);
     }
   }
 
   // Then the form's own: <label htmlFor="id">, fields wrapped in <label>, and anything with an id.
-  for (const { el: child, conditional } of elementsWithContext(el.children)) {
+  for (const { el: child, conditional, inComponent } of elementsWithContext(el.children)) {
+    const uncertain = conditional || inComponent;
     const childId = attribute(child.openingElement, "id", resolve);
     if (typeof childId === "string") {
-      const text = conditional ? DYNAMIC : elementText(child, resolve);
+      const text = uncertain ? DYNAMIC : elementText(child, resolve);
       if (text !== undefined) textById.set(childId, text);
     }
     if (tagName(child) !== "label") continue;
     const htmlFor = attribute(child.openingElement, "htmlFor", resolve) ?? attribute(child.openingElement, "for", resolve);
-    const wrapText = staticText(child.children, resolve);
-    const refText = conditional ? DYNAMIC : wrapText;
+    const wrapText = inComponent ? DYNAMIC : staticText(child.children, resolve);
+    const refText = uncertain ? DYNAMIC : wrapText;
     if (typeof htmlFor === "string") {
       labelledIds.add(htmlFor);
       if (refText !== undefined) labelTexts.set(htmlFor, refText);

@@ -1067,6 +1067,7 @@ test("JSX forms: dynamic label text, external aria-labelledby, wrapping radio la
       `const C = ({ showExtra }) => <div><span id="hint">Short</span>{showExtra && <span id="hint">${long}</span>}<form toolname="search" tooldescription="Search the catalogue"><input name="q" aria-labelledby="hint" /></form></div>;`,
       `const C = () => <div><ShortText id="hint">${long}</ShortText><form toolname="search" tooldescription="Search the catalogue"><input name="q" aria-labelledby="hint" /></form></div>;`,
       `const C = () => <div><Hidden><span id="hint">${long}</span></Hidden><form toolname="search" tooldescription="Search the catalogue"><input name="q" aria-labelledby="hint" /></form></div>;`,
+      `const C = () => <form toolname="search" tooldescription="Search the catalogue"><ShortLabel><label>${long}<input name="q" /></label></ShortLabel></form>;`,
     ],
     invalid: [
       {
