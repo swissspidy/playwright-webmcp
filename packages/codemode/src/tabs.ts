@@ -270,15 +270,19 @@ export class ChromeTabSource implements ToolSource {
       this.forget(id);
       return { status: "error", error: "The tool's page is gone", stale: true };
     }
+    const sendCancel = () => {
+      const activePort = this.generation === generation ? this.port : undefined;
+      try {
+        activePort?.postMessage({ type: "cancel", id });
+      } catch {
+        // the page is gone already
+      }
+    };
     const onAbort = () => {
       const entry = this.pending.get(id);
       if (!entry) return;
       this.forget(id);
-      try {
-        port.postMessage({ type: "cancel", id });
-      } catch {
-        // the page is gone already
-      }
+      sendCancel();
       entry.resolve({ status: "canceled" });
     };
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -292,11 +296,7 @@ export class ChromeTabSource implements ToolSource {
           entry.resolve({ status: "navigated", url: this.currentUrl });
           return;
         }
-        try {
-          port.postMessage({ type: "cancel", id });
-        } catch {
-          // the page is gone already
-        }
+        sendCancel();
         reject(new ToolTimeoutError(`Tool "${tool.name}" did not respond within ${timeoutMs} ms`));
       }, timeoutMs);
     });

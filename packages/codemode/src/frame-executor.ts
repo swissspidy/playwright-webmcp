@@ -32,6 +32,7 @@ export interface SandboxedFrameExecutorOptions {
 export class SandboxedFrameExecutor implements DetailedExecutor {
   private ready?: Promise<Window>;
   private ownedFrame?: HTMLIFrameElement;
+  private cancelConnect?: () => void;
 
   constructor(private readonly options: SandboxedFrameExecutorOptions) {
     if (!options.src && !options.frame) throw new TypeError("SandboxedFrameExecutor needs the sandbox page's `src` or a `frame` showing it");
@@ -43,7 +44,10 @@ export class SandboxedFrameExecutor implements DetailedExecutor {
 
   /** Remove any hidden iframe created by this executor and reset its connection state. */
   dispose(): void {
+    const cancel = this.cancelConnect;
+    this.cancelConnect = undefined;
     this.ready = undefined;
+    cancel?.();
     this.ownedFrame?.remove();
     this.ownedFrame = undefined;
   }
@@ -147,11 +151,15 @@ export class SandboxedFrameExecutor implements DetailedExecutor {
     const target = frame;
     const readyTimeoutMs = this.options.readyTimeoutMs ?? 10_000;
     return new Promise<Window>((resolve, reject) => {
+      let settled = false;
       const done = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        if (this.cancelConnect === abort) this.cancelConnect = undefined;
         clearInterval(ping);
         clearTimeout(timer);
         removeEventListener("message", onMessage);
-        // A frame this attempt created and that never answered is of no use to a retry.
+        // A frame this attempt created and that never answered (or was disposed) is of no use to a retry.
         if (err && created) target.remove();
         if (err) reject(err);
         else {
@@ -159,6 +167,8 @@ export class SandboxedFrameExecutor implements DetailedExecutor {
           resolve(target.contentWindow!);
         }
       };
+      const abort = () => done(new Error("SandboxedFrameExecutor has been disposed"));
+      this.cancelConnect = abort;
       const onMessage = (event: MessageEvent) => {
         if (target.contentWindow && event.source === target.contentWindow && event.data?.protocol === FRAME_PROTOCOL && event.data.type === "ready") done();
       };

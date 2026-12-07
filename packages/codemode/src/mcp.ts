@@ -77,8 +77,22 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
   const input = options.input ?? (globalThis as any).process.stdin;
   const output = options.output ?? (globalThis as any).process.stdout;
   let outputClosed = false;
+  const onOutputClosed = () => {
+    outputClosed = true;
+  };
+  const outEvents = output as {
+    on?: (e: string, l: () => void) => void;
+    off?: (e: string, l: () => void) => void;
+    destroyed?: boolean;
+    writableEnded?: boolean;
+  };
+  outEvents.on?.("error", onOutputClosed);
+  outEvents.on?.("close", onOutputClosed);
   const send = (msg: unknown) => {
-    if (outputClosed) return;
+    if (outputClosed || outEvents.destroyed || outEvents.writableEnded) {
+      outputClosed = true;
+      return;
+    }
     try {
       output.write(JSON.stringify(msg) + "\n");
     } catch {
@@ -188,7 +202,11 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
       if (buffered) onLine(buffered.endsWith("\r") ? buffered.slice(0, -1) : buffered);
       buffered = "";
       offChange();
-      void Promise.allSettled(inflight).then(() => resolve());
+      void Promise.allSettled(inflight).finally(() => {
+        outEvents.off?.("error", onOutputClosed);
+        outEvents.off?.("close", onOutputClosed);
+        resolve();
+      });
     };
     input.on("end", close);
     input.on("close", close);

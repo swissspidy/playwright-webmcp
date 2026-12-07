@@ -96,10 +96,12 @@ export class ToolRegistry implements ToolSource {
   private readonly early = new Map<string, Responded>();
   private readonly listeners = new Set<() => void>();
   private readonly loadListeners = new Set<() => void>();
+  private readonly loadRejectors = new Set<(err: Error) => void>();
   /** Told when the main frame moves to a history entry without a load event: same document, or restored from the back/forward cache. */
   private readonly historyListeners = new Set<(url: string) => void>();
   private readonly loading = new Set<string>();
   private readonly cdpCleanup: Array<() => void> = [];
+  private readonly disposeController = new AbortController();
   private lastChange = Date.now();
   /** When the main frame last loaded a new document (or when the registry started). */
   private mainNavigatedAt = Date.now();
@@ -119,6 +121,10 @@ export class ToolRegistry implements ToolSource {
     this.startPromise = this.doStart().catch((err) => {
       this.startPromise = undefined;
       for (const off of this.cdpCleanup.splice(0)) off();
+      this.frames.clear();
+      this.tools.clear();
+      this.loading.clear();
+      this.mainFrameId = "";
       throw err;
     });
     return this.startPromise;
@@ -216,11 +222,16 @@ export class ToolRegistry implements ToolSource {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.disposeController.abort();
     for (const off of this.cdpCleanup.splice(0)) off();
-    for (const [id, p] of this.pending) {
+    for (const [id, p] of [...this.pending]) {
       this.forget(id);
+      void this.session.send("WebMCP.cancelInvocation", { invocationId: id }).catch(() => {});
       p.resolve({ status: "canceled" });
     }
+    const disposedErr = new Error("ToolRegistry has been disposed");
+    for (const reject of [...this.loadRejectors]) reject(disposedErr);
+    this.loadRejectors.clear();
     this.loadListeners.clear();
     this.historyListeners.clear();
     this.changed();
@@ -292,6 +303,7 @@ export class ToolRegistry implements ToolSource {
   /** Invoke a tool and wait for its outcome. */
   async invoke(tool: ToolInfo, input: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<InvokeOutcome> {
     if (signal?.aborted || this.disposed) return { status: "canceled" };
+    const effectiveSignal = signal ? AbortSignal.any([signal, this.disposeController.signal]) : this.disposeController.signal;
     const frame = this.frames.get(tool.frameId);
     const trackedAtStart = frame !== undefined;
     const generation = frame?.generation ?? 0;
@@ -308,7 +320,7 @@ export class ToolRegistry implements ToolSource {
       const sent: Promise<{ invocationId: string }> = this.session.send("WebMCP.invokeTool", { frameId: tool.frameId, ...target, input });
       const aborted = new Promise<"aborted">((resolve) => {
         onSendAbort = () => resolve("aborted");
-        signal?.addEventListener("abort", onSendAbort, { once: true });
+        effectiveSignal.addEventListener("abort", onSendAbort, { once: true });
       });
       const reply = await Promise.race([sent, new Promise<"timeout">((resolve) => (sendTimer = setTimeout(() => resolve("timeout"), timeoutMs))), aborted]);
       if (reply === "timeout" || reply === "aborted") {
@@ -326,14 +338,14 @@ export class ToolRegistry implements ToolSource {
       return { status: "error", error: String((err as Error)?.message ?? err), stale: true };
     } finally {
       clearTimeout(sendTimer);
-      if (onSendAbort) signal?.removeEventListener("abort", onSendAbort);
+      if (onSendAbort) effectiveSignal.removeEventListener("abort", onSendAbort);
     }
     const early = this.early.get(invocationId);
     if (early) {
       this.early.delete(invocationId);
       return this.outcome(early, tool.frameId, generation, trackedAtStart);
     }
-    if (signal?.aborted) {
+    if (effectiveSignal.aborted) {
       void this.session.send("WebMCP.cancelInvocation", { invocationId }).catch(() => {});
       return { status: "canceled" };
     }
@@ -425,27 +437,31 @@ export class ToolRegistry implements ToolSource {
    * without a load event (same document, back/forward cache); only one that reaches this URL counts.
    */
   private waitForLoad(timeoutMs: number, historyUrl?: string): { promise: Promise<void>; cancel: () => void } {
+    if (this.disposed) return { promise: Promise.reject(new Error("ToolRegistry has been disposed")), cancel: () => {} };
     let cancel = () => {};
     const promise = new Promise<void>((resolve, reject) => {
       const stop = () => {
         clearTimeout(timer);
         this.loadListeners.delete(done);
+        this.loadRejectors.delete(fail);
         this.historyListeners.delete(onHistory);
       };
       const done = () => {
         stop();
         resolve();
       };
-      const timer = setTimeout(() => {
+      const fail = (err: Error) => {
         stop();
-        reject(new Error(`Page did not finish loading within ${timeoutMs} ms`));
-      }, timeoutMs);
+        reject(err);
+      };
+      const timer = setTimeout(() => fail(new Error(`Page did not finish loading within ${timeoutMs} ms`)), timeoutMs);
       // Another same-document navigation (the page's own pushState, say) is not this one.
       const onHistory = (url: string) => {
         if (historyUrl !== undefined && sameUrl(url, historyUrl)) done();
       };
       cancel = done;
       this.loadListeners.add(done);
+      this.loadRejectors.add(fail);
       if (historyUrl !== undefined) this.historyListeners.add(onHistory);
     });
     return { promise, cancel };
