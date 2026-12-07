@@ -167,6 +167,7 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
         if (group) {
           group.hasLabel &&= labelled;
           group.paramDescription ??= paramDescription;
+          if (autocomplete) group.autocomplete = group.autocomplete ? `${group.autocomplete} ${autocomplete}` : autocomplete;
           if (isRequired) {
             group.required = true;
             requiredSet.add(fieldName);
