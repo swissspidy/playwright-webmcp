@@ -156,6 +156,7 @@ export class CdpCollector {
     this.enabled = false;
     for (const off of this.cleanup.splice(0)) off();
     const err = new Error("CDP collector disabled");
+    const confirmedIds = [...this.tickets.entries()].filter(([, t]) => t.confirmed && !t.outcome).map(([id]) => id);
     const unconfirmed = [...this.unconfirmed.values()].flatMap((set) => [...set]);
     const active = new Set<Ticket>([...this.tickets.values(), ...unconfirmed]);
     this.tickets.clear();
@@ -168,6 +169,7 @@ export class CdpCollector {
       this.options.onCall?.({ ...entry.call, via: "agent" }, { ours: false });
     }
     for (const ticket of active) ticket.reject?.(err);
+    await Promise.allSettled(confirmedIds.map((id) => this.cancelInvocation(id)));
     try {
       await this.session.send("WebMCP.disable");
     } catch {

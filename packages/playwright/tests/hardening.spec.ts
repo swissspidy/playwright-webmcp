@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { serializeContract, type RecordedCall, type ToolSnapshot } from "@swissspidy/webmcp-lint";
 import { CdpCollector, type CdpLikeSession } from "../src/cdp.js";
-import { ATTACHMENTS, expect, requestFilter, runSmoke, test } from "../src/index.js";
+import { ATTACHMENTS, expect, requestFilter, runAgent, runSmoke, test } from "../src/index.js";
 import { canonicalJson, decodeCdpOutput, normalizeCdpAnnotations } from "../src/protocol.js";
 import Reporter from "../src/reporter.js";
 
@@ -94,9 +94,17 @@ test.describe("CdpCollector hardening", () => {
     expect(calls.find((c) => c.call.args.q === "first")?.call.result).toBeUndefined();
   });
 
-  test("disable() detaches listeners and rejects pending invocations", async () => {
+  test("disable() detaches listeners, cancels confirmed invocations, and rejects pending invocations", async () => {
+    const canceled: string[] = [];
     const session = new ScriptedSession();
-    session.onSend = async (method) => (method === "WebMCP.invokeTool" ? { invocationId: "inv-1" } : undefined);
+    session.onSend = async (method, params) => {
+      if (method === "WebMCP.invokeTool") return { invocationId: "inv-1" };
+      if (method === "WebMCP.cancelInvocation") {
+        canceled.push(String(params?.invocationId));
+        return {};
+      }
+      return undefined;
+    };
     const collector = new CdpCollector(session);
     await collector.enable();
     session.emit("WebMCP.toolsAdded", { tools: [{ name: "slow", description: "", frameId: "F1" }] });
@@ -104,6 +112,7 @@ test.describe("CdpCollector hardening", () => {
     await new Promise((r) => setTimeout(r, 0));
     await collector.disable();
     await expect(pending).rejects.toThrow("CDP collector disabled");
+    expect(canceled).toEqual(["inv-1"]);
     expect(session.removed).toHaveLength(4);
   });
 
@@ -336,5 +345,26 @@ test.describe("smoke and reporter hardening", () => {
     const docs = readFileSync(join(dir, "TOOLS.md"), "utf8");
     expect(docs).toContain("retry-attempt");
     expect(docs).not.toContain("first-attempt");
+  });
+
+  test("runAgent preserves partial evidence from an over-budget AgentRunner without reporting status ok", async () => {
+    const fakeWebmcp = { calls: () => [] } as never;
+    const call = { name: "search", args: { q: "hat" }, startedAt: 1, durationMs: 5 };
+    const runner = {
+      async run() {
+        await new Promise((r) => setTimeout(r, 80));
+        return {
+          status: "ok" as const,
+          responses: ["late answer"],
+          calls: [call],
+          toolsOffered: ["search"],
+        };
+      },
+    };
+    const res = await runAgent(fakeWebmcp, runner, { prompts: ["Find hats"], timeoutMs: 30 });
+    expect(res.status).toBe("timeout");
+    expect(res.reason).toContain("30 ms");
+    expect(res.responses).toEqual(["late answer"]);
+    expect(res.calls).toEqual([call]);
   });
 });

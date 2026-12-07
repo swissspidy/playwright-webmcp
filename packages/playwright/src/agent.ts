@@ -152,6 +152,7 @@ export async function runAgent(webmcp: WebMCP, agent: EvalAgent, options: AgentR
     if (typeof agent !== "function" && typeof (agent as AgentRunner).run === "function") {
       // Give the runner a short grace window past its own timeoutMs so its structured timeout result
       // (with partial calls/responses) lands first while a hung runner is still bounded.
+      const deadline = Date.now() + timeoutMs;
       startClock(timeoutMs + 1000);
       const ran = await race((agent as AgentRunner).run({ ...opts, timeoutMs }));
       result.status = ran.status;
@@ -161,6 +162,10 @@ export async function runAgent(webmcp: WebMCP, agent: EvalAgent, options: AgentR
       // A runner reports its own calls (the Prompt API harness records what the model did in the page);
       // natively the CDP collector sees those executions too, so reading the fixture back would count them twice.
       if (Array.isArray(ran.calls)) ownCalls = ran.calls;
+      if (Date.now() > deadline && result.status === "ok") {
+        result.status = "timeout";
+        result.reason = `Agent run exceeded ${timeoutMs} ms`;
+      }
     } else if (typeof agent === "function") {
       startClock(discoveryTimeoutMs, `Tool discovery did not finish within ${discoveryTimeoutMs} ms`);
       const discovered = await race(toolsForAgent(webmcp, { toolNames: opts.toolNames, signal: controller.signal }));
