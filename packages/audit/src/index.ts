@@ -264,6 +264,7 @@ async function sendHeadersToOrigin(context: BrowserContext, origin: string, head
         let url = request.url();
         let method = request.method();
         let hopHeaders = withHeaders;
+        let clearedBody = false;
         response = await route.fetch({ headers: hopHeaders, maxRedirects: 0 });
         for (let hop = 0; ; hop++) {
           const location = response.headers().location;
@@ -285,14 +286,17 @@ async function sendHeadersToOrigin(context: BrowserContext, origin: string, head
           // RFC 9110: 303 (and 301/302 for POST) switches to GET without body.
           if (status === 303 || ((status === 301 || status === 302) && method === "POST")) {
             method = "GET";
+            clearedBody = true;
             const getHeaders = { ...hopHeaders };
             delete getHeaders["content-length"];
             delete getHeaders["content-type"];
             hopHeaders = getHeaders;
-            response = await route.fetch({ url, method: "GET", postData: undefined, headers: hopHeaders, maxRedirects: 0 });
-          } else {
-            response = await route.fetch({ url, method, headers: hopHeaders, maxRedirects: 0 });
           }
+          // route.fetch() falls back to the original request's postDataBuffer when postData is undefined,
+          // so once a redirect drops the body, use context.request.fetch() to send a bodyless request.
+          response = clearedBody
+            ? await context.request.fetch(url, { method, headers: hopHeaders, maxRedirects: 0 })
+            : await route.fetch({ url, method, headers: hopHeaders, maxRedirects: 0 });
         }
         if (request.resourceType() === "document" && (request.method() === "GET" || request.method() === "HEAD")) {
           await route.continue({ headers: withHeaders });
