@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { serializeContract, type RecordedCall, type ToolSnapshot } from "@swissspidy/webmcp-lint";
 import { CdpCollector, type CdpLikeSession } from "../src/cdp.js";
 import { ATTACHMENTS, expect, requestFilter, runAgent, runSmoke, test } from "../src/index.js";
+import { ObservationStore } from "../src/observations.js";
 import { canonicalJson, decodeCdpOutput, normalizeCdpAnnotations } from "../src/protocol.js";
 import Reporter from "../src/reporter.js";
 
@@ -25,6 +26,48 @@ test.describe("protocol helpers", () => {
     expect(normalizeCdpAnnotations({ autosubmit: true }, true)).toEqual({ autosubmit: true });
     expect(decodeCdpOutput("undefined")).toBeUndefined();
     expect(decodeCdpOutput({ ok: true })).toEqual({ ok: true });
+  });
+
+  test("ObservationStore normalizes both iframe registration and tool event timestamps against top timeOrigin", () => {
+    const store = new ObservationStore();
+    const topFrame = { isDetached: () => false, url: () => "https://shop.test/" } as never;
+    const childFrame = { isDetached: () => false, url: () => "https://shop.test/reviews" } as never;
+    const delivered: number[] = [];
+    store.addEventListener((e) => delivered.push(e.at));
+
+    store.handlePageReport(topFrame, JSON.stringify({ kind: "document", documentId: "top-1", isTop: true, timeOrigin: 1000 }));
+    store.handlePageReport(childFrame, JSON.stringify({ kind: "document", documentId: "child-1", isTop: false, timeOrigin: 1250 }));
+    store.handlePageReport(
+      childFrame,
+      JSON.stringify({
+        kind: "registration",
+        type: "registered",
+        name: "list_reviews",
+        id: "r1",
+        at: 40,
+        documentId: "child-1",
+        isTop: false,
+        timeOrigin: 1250,
+        frameUrl: "https://shop.test/reviews",
+      }),
+    );
+    store.handlePageReport(
+      childFrame,
+      JSON.stringify({
+        kind: "event",
+        type: "activated",
+        name: "list_reviews",
+        at: 85,
+        documentId: "child-1",
+        isTop: false,
+        timeOrigin: 1250,
+        frameUrl: "https://shop.test/reviews",
+      }),
+    );
+
+    expect(store.timeline()).toEqual([{ type: "registered", name: "list_reviews", at: 290, frameUrl: "https://shop.test/reviews" }]);
+    expect(store.events()).toEqual([{ type: "activated", name: "list_reviews", at: 335, frameUrl: "https://shop.test/reviews" }]);
+    expect(delivered).toEqual([335]);
   });
 });
 
