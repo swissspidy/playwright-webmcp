@@ -8,6 +8,7 @@
  * rather than imported because that package's types pull in
  * `cloudflare:workers`, `ai` and `zod`.
  */
+import { IDENT, lookupProviderFn } from "./common.js";
 import { runInSandbox, type SandboxOptions, type SandboxResult } from "./sandbox.js";
 
 export interface ExecuteResult {
@@ -38,10 +39,23 @@ export interface DetailedExecutor extends Executor {
   run(code: string, providers: ResolvedProvider[]): Promise<SandboxResult>;
 }
 
-const IDENT = /^[A-Za-z_$][\w$]*$/;
-
 export function normalizeProviders(providersOrFns: ResolvedProvider[] | Record<string, ToolFn>): ResolvedProvider[] {
   return Array.isArray(providersOrFns) ? providersOrFns : [{ name: "codemode", fns: providersOrFns }];
+}
+
+/** Shared `Executor.execute()` adapter for any `DetailedExecutor`. */
+export async function executeDetailed(
+  executor: Pick<DetailedExecutor, "run">,
+  code: string,
+  providersOrFns: ResolvedProvider[] | Record<string, ToolFn>,
+): Promise<ExecuteResult> {
+  try {
+    const r = await executor.run(code, normalizeProviders(providersOrFns));
+    const logs = r.logs.map((l) => (l.level === "log" || l.level === "info" ? l.text : `[${l.level}] ${l.text}`));
+    return r.ok ? { result: r.value, logs } : { result: undefined, error: r.error.message, logs };
+  } catch (err) {
+    return { result: undefined, error: err instanceof Error ? err.message : String(err), logs: [] };
+  }
 }
 
 function providerPrelude(providers: ResolvedProvider[]): string {
@@ -77,14 +91,8 @@ export interface QuickJSExecutorOptions extends SandboxOptions {}
 export class QuickJSExecutor implements DetailedExecutor {
   constructor(private readonly options: QuickJSExecutorOptions = {}) {}
 
-  async execute(code: string, providersOrFns: ResolvedProvider[] | Record<string, ToolFn>): Promise<ExecuteResult> {
-    try {
-      const r = await this.run(code, normalizeProviders(providersOrFns));
-      const logs = r.logs.map((l) => (l.level === "log" || l.level === "info" ? l.text : `[${l.level}] ${l.text}`));
-      return r.ok ? { result: r.value, logs } : { result: undefined, error: r.error.message, logs };
-    } catch (err) {
-      return { result: undefined, error: err instanceof Error ? err.message : String(err), logs: [] };
-    }
+  execute(code: string, providersOrFns: ResolvedProvider[] | Record<string, ToolFn>): Promise<ExecuteResult> {
+    return executeDetailed(this, code, providersOrFns);
   }
 
   /** Like execute(), but keeps error names, extra error properties and log levels. */
@@ -95,7 +103,7 @@ export class QuickJSExecutor implements DetailedExecutor {
       async (op, payload) => {
         if (op !== "provider") throw new TypeError(`Unknown operation ${op}`);
         const provider = byName.get(payload?.provider);
-        const fn = provider?.fns[payload?.name];
+        const fn = lookupProviderFn(provider?.fns, payload?.name);
         if (typeof fn !== "function") throw new Error(`Tool "${payload?.name}" not found`);
         return fn(...(Array.isArray(payload.args) ? payload.args : []));
       },

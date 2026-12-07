@@ -9,45 +9,51 @@ const IDENT = /^[A-Za-z_$][\w$]*$/;
 
 type Schema = Record<string, any>;
 
-export function schemaToTs(schema: unknown, indent = ""): string {
+export function schemaToTs(schema: unknown, indent = "", seen = new Set<object>()): string {
   if (!schema || typeof schema !== "object") return "unknown";
-  const s = schema as Schema;
-  if ("const" in s) return JSON.stringify(s.const);
-  if (Array.isArray(s.enum)) return s.enum.map((v: unknown) => JSON.stringify(v)).join(" | ") || "never";
-  const union = s.anyOf ?? s.oneOf;
-  if (Array.isArray(union)) return union.map((u: unknown) => schemaToTs(u, indent)).join(" | ") || "unknown";
-  if (Array.isArray(s.allOf)) return s.allOf.map((u: unknown) => schemaToTs(u, indent)).join(" & ") || "unknown";
-  if (Array.isArray(s.type)) return s.type.map((t: string) => schemaToTs({ ...s, type: t }, indent)).join(" | ");
-  switch (s.type) {
-    case "string":
-      return "string";
-    case "number":
-    case "integer":
-      return "number";
-    case "boolean":
-      return "boolean";
-    case "null":
-      return "null";
-    case "array": {
-      const item = schemaToTs(s.items, indent);
-      return /[|&]/.test(item) ? `Array<${item}>` : `${item}[]`;
+  if (seen.has(schema)) return "unknown";
+  seen.add(schema);
+  try {
+    const s = schema as Schema;
+    if ("const" in s && s.const !== undefined) return JSON.stringify(s.const) ?? "unknown";
+    if (Array.isArray(s.enum)) return s.enum.map((v: unknown) => JSON.stringify(v) ?? "unknown").join(" | ") || "never";
+    const union = s.anyOf ?? s.oneOf;
+    if (Array.isArray(union)) return union.map((u: unknown) => schemaToTs(u, indent, seen)).join(" | ") || "unknown";
+    if (Array.isArray(s.allOf)) return s.allOf.map((u: unknown) => schemaToTs(u, indent, seen)).join(" & ") || "unknown";
+    if (Array.isArray(s.type)) return s.type.map((t: string) => schemaToTs({ ...s, type: t }, indent, seen)).join(" | ") || "never";
+    switch (s.type) {
+      case "string":
+        return "string";
+      case "number":
+      case "integer":
+        return "number";
+      case "boolean":
+        return "boolean";
+      case "null":
+        return "null";
+      case "array": {
+        const item = schemaToTs(s.items, indent, seen);
+        return /[|&]/.test(item) ? `Array<${item}>` : `${item}[]`;
+      }
+      case "object":
+      case undefined:
+        if (s.type === undefined && !s.properties) return "unknown";
+        return objectToTs(s, indent, seen);
+      default:
+        return "unknown";
     }
-    case "object":
-    case undefined:
-      if (s.type === undefined && !s.properties) return "unknown";
-      return objectToTs(s, indent);
-    default:
-      return "unknown";
+  } finally {
+    seen.delete(schema);
   }
 }
 
-function objectToTs(s: Schema, indent: string): string {
-  const props = s.properties && typeof s.properties === "object" ? Object.entries(s.properties as Record<string, Schema>) : [];
+function objectToTs(s: Schema, indent: string, seen: Set<object>): string {
+  const props = s.properties && typeof s.properties === "object" && !Array.isArray(s.properties) ? Object.entries(s.properties as Record<string, Schema>) : [];
   const extra = s.additionalProperties;
   if (!props.length) {
     // An explicit empty property list means "no arguments" unless extra properties are allowed.
     if (extra === false || (s.properties && !extra)) return "{}";
-    return `Record<string, ${extra && typeof extra === "object" ? schemaToTs(extra, indent) : "unknown"}>`;
+    return `Record<string, ${extra && typeof extra === "object" ? schemaToTs(extra, indent, seen) : "unknown"}>`;
   }
   const required = new Set<string>(Array.isArray(s.required) ? s.required : []);
   const inner = indent + "  ";
@@ -55,9 +61,9 @@ function objectToTs(s: Schema, indent: string): string {
   for (const [name, prop] of props) {
     const doc = docComment(prop, inner);
     if (doc) lines.push(doc);
-    lines.push(`${inner}${propName(name)}${required.has(name) ? "" : "?"}: ${schemaToTs(prop, inner)};`);
+    lines.push(`${inner}${propName(name)}${required.has(name) ? "" : "?"}: ${schemaToTs(prop, inner, seen)};`);
   }
-  if (extra && typeof extra === "object") lines.push(`${inner}[key: string]: ${schemaToTs(extra, inner)};`);
+  if (extra && typeof extra === "object") lines.push(`${inner}[key: string]: ${schemaToTs(extra, inner, seen)};`);
   lines.push(`${indent}}`);
   return lines.join("\n");
 }

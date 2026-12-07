@@ -26,18 +26,23 @@ export interface ServeSandboxFrameOptions {
   host?: Window;
 }
 
-/** Start answering runs from the embedding extension page. Call once, in the sandbox page. */
-export function serveSandboxFrame(options: ServeSandboxFrameOptions = {}): void {
+/** Start answering runs from the embedding extension page. Returns a cleanup function that detaches the listener and revokes the worker URL. */
+export function serveSandboxFrame(options: ServeSandboxFrameOptions = {}): () => void {
   const host = options.host ?? window.parent;
   const workerUrl = URL.createObjectURL(new Blob([`(${workerMain.toString()})();`], { type: "text/javascript" }));
-  addEventListener("message", (event: MessageEvent) => {
+  const onMessage = (event: MessageEvent) => {
     const data = event.data;
     if (event.source !== host || data?.protocol !== FRAME_PROTOCOL) return;
     // The handshake: the host keeps asking until the page is listening.
     if (data.type === "ping") host.postMessage({ protocol: FRAME_PROTOCOL, type: "ready" }, "*");
     else if (data.type === "run" && event.ports[0]) runScript(data, event.ports[0], workerUrl);
-  });
+  };
+  addEventListener("message", onMessage);
   host.postMessage({ protocol: FRAME_PROTOCOL, type: "ready" }, "*");
+  return () => {
+    removeEventListener("message", onMessage);
+    URL.revokeObjectURL(workerUrl);
+  };
 }
 
 interface RunRequest {
@@ -104,7 +109,7 @@ function runScript(request: RunRequest, port: MessagePort, workerUrl: string) {
   const isExpression = (source: string) => {
     try {
       // Compiles without running.
-      new Function(`return (${source});`);
+      new Function(`return (${source}\n);`);
       return true;
     } catch {
       return false;
@@ -127,17 +132,50 @@ function runScript(request: RunRequest, port: MessagePort, workerUrl: string) {
  */
 function workerMain() {
   const send = self.postMessage.bind(self);
+  const stringify = JSON.stringify;
+  const parse = JSON.parse;
+  const then = Promise.prototype.then;
+  const resolvePromise = Promise.resolve.bind(Promise);
+  const assign = Object.assign;
+  const Str = String;
+  const Err = Error;
+  const TypeErr = TypeError;
   const waiting = new Map<string, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>();
   let nextCall = 0;
   const reserved = new Set(["then", "toJSON", "constructor", "valueOf", "toString"]);
 
+  const safeStr = (v: unknown, fallback: string) => {
+    try {
+      return typeof v === "string" ? v : Str(v);
+    } catch {
+      return fallback;
+    }
+  };
+  const safeError = (err: any) => {
+    let name = "Error";
+    let message = "";
+    let stack: string | undefined;
+    try {
+      if (err && typeof err === "object" && err.name) name = safeStr(err.name, "Error");
+    } catch {}
+    try {
+      message = err && typeof err === "object" && err.message !== undefined ? safeStr(err.message, "[unprintable]") : safeStr(err, "[unprintable]");
+    } catch {
+      message = "[unprintable]";
+    }
+    try {
+      if (err && typeof err === "object" && err.stack !== undefined) stack = safeStr(err.stack, "");
+    } catch {}
+    return stack ? { name, message, stack } : { name, message };
+  };
+
   const fmt = (v: unknown) => {
     if (typeof v === "string") return v;
-    if (v instanceof Error) return `${v.name}: ${v.message}`;
+    if (v instanceof Err) return `${v.name}: ${v.message}`;
     try {
-      return JSON.stringify(v, null, 2) ?? String(v);
+      return stringify(v, null, 2) ?? safeStr(v, "[unprintable]");
     } catch {
-      return String(v);
+      return safeStr(v, "[unprintable]");
     }
   };
   const mk =
@@ -148,12 +186,12 @@ function workerMain() {
 
   const call = (provider: string, name: string, args: unknown[]) =>
     new Promise((resolve, reject) => {
-      const id = String(++nextCall);
+      const id = Str(++nextCall);
       let argsJson: string;
       try {
-        argsJson = JSON.stringify(args);
+        argsJson = stringify(args);
       } catch (err: any) {
-        reject(new TypeError(`Arguments to ${provider}.${name}() are not JSON-serializable: ${err?.message ?? err}`));
+        reject(new TypeErr(`Arguments to ${provider}.${name}() are not JSON-serializable: ${safeStr(err?.message ?? err, "unknown")}`));
         return;
       }
       waiting.set(id, { resolve, reject });
@@ -173,17 +211,18 @@ function workerMain() {
       has: () => true,
     });
 
-  self.onmessage = (event: MessageEvent) => {
+  // Use addEventListener so guest code assigning `self.onmessage = null` cannot break tool replies.
+  self.addEventListener("message", (event: MessageEvent) => {
     const data = event.data;
     if (data?.type === "result") {
       const w = waiting.get(data.id);
       if (!w) return;
       waiting.delete(data.id);
-      if (data.ok) w.resolve(JSON.parse(data.valueJson));
+      if (data.ok) w.resolve(parse(data.valueJson));
       else {
-        const e: any = new Error(data.error?.message ?? "");
+        const e: any = new Err(data.error?.message ?? "");
         e.name = data.error?.name ?? "Error";
-        if (data.error?.data) Object.assign(e, data.error.data);
+        if (data.error?.data) assign(e, data.error.data);
         w.reject(e);
       }
       return;
@@ -196,21 +235,26 @@ function workerMain() {
     try {
       // Indirect eval: global scope, so preludes and the script see the namespaces and nothing of this function.
       for (const p of data.providers) if (p.prelude) (0, eval)(`{\n${p.prelude}\n}`);
-      Promise.resolve((0, eval)(data.code)).then(
-        (value) => {
+      then.call(
+        resolvePromise((0, eval)(data.code)),
+        (value: unknown) => {
           let json: string;
           try {
-            json = JSON.stringify(value === undefined ? null : value);
+            json = stringify(value === undefined ? null : value);
+            if (typeof json !== "string") {
+              done({ ok: false, error: { name: "TypeError", message: "Script result is not JSON-serializable" } });
+              return;
+            }
           } catch (err: any) {
-            done({ ok: false, error: { name: "TypeError", message: `Script result is not JSON-serializable: ${err?.message ?? err}` } });
+            done({ ok: false, error: { name: "TypeError", message: `Script result is not JSON-serializable: ${safeStr(err?.message ?? err, "unknown")}` } });
             return;
           }
           done({ ok: true, json });
         },
-        (err: any) => done({ ok: false, error: { name: err?.name || "Error", message: String(err?.message ?? err), stack: err?.stack } }),
+        (err: any) => done({ ok: false, error: safeError(err) }),
       );
     } catch (err: any) {
-      done({ ok: false, error: { name: err?.name || "Error", message: String(err?.message ?? err), stack: err?.stack } });
+      done({ ok: false, error: safeError(err) });
     }
-  };
+  });
 }

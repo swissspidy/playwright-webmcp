@@ -69,12 +69,20 @@ function compiledWasm(url: string): Promise<WebAssembly.Module> | undefined {
   if (typeof fetch !== "function" || !/^(https?|chrome-extension|moz-extension|blob):/.test(url)) return undefined;
   let module = compiled.get(url);
   if (!module) {
-    module = WebAssembly.compileStreaming(fetch(url)).catch(async () =>
-      // compileStreaming needs the application/wasm content type; fall back to compiling the bytes.
-      WebAssembly.compile(await (await fetch(url)).arrayBuffer()),
-    );
+    module = (async () => {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+      try {
+        return await WebAssembly.compileStreaming(res.clone());
+      } catch {
+        // compileStreaming needs the application/wasm content type; fall back to compiling the bytes.
+        return WebAssembly.compile(await res.arrayBuffer());
+      }
+    })();
     // A failed fetch is not cached, so the next script tries again.
-    module.catch(() => compiled.delete(url));
+    module.catch(() => {
+      if (compiled.get(url) === module) compiled.delete(url);
+    });
     compiled.set(url, module);
   }
   return module;
@@ -103,19 +111,20 @@ export function prelude(extra: string): string {
   return String.raw`
 (() => {
   const host = __host, log = __log;
+  const parse = JSON.parse, stringify = JSON.stringify, assign = Object.assign, Err = Error, Str = String;
   delete globalThis.__host; delete globalThis.__log;
   const rpc = async (op, payload) => {
-    const r = JSON.parse(await host(op, JSON.stringify(payload === undefined ? null : payload)));
+    const r = parse(await host(op, stringify(payload === undefined ? null : payload)));
     if (r.ok) return r.value;
-    const e = new Error(r.error.message);
+    const e = new Err(r.error.message);
     e.name = r.error.name || "Error";
-    if (r.error.data) Object.assign(e, r.error.data);
+    if (r.error.data) assign(e, r.error.data);
     throw e;
   };
   const fmt = (v) => {
     if (typeof v === "string") return v;
-    if (v instanceof Error) return v.name + ": " + v.message;
-    try { return JSON.stringify(v, null, 2) ?? String(v); } catch { return String(v); }
+    if (v instanceof Err) return v.name + ": " + v.message;
+    try { return stringify(v, null, 2) ?? Str(v); } catch { try { return Str(v); } catch { return "[unprintable]"; } }
   };
   const mk = (level) => (...args) => log(level, args.map(fmt).join(" "));
   globalThis.console = { log: mk("log"), info: mk("info"), warn: mk("warn"), error: mk("error"), debug: mk("debug") };
@@ -216,12 +225,36 @@ export async function runInSandbox(code: string, host: HostHandler, extraPrelude
         )
         .then((json) => {
           if (disposed || settled) return;
-          const s = ctx.newString(json);
-          deferred.resolve(s);
-          s.dispose();
-          deferreds.delete(deferred);
-          deferred.dispose();
-          pump();
+          let s: ReturnType<QuickJSContext["newString"]> | undefined;
+          try {
+            s = ctx.newString(json);
+            deferred.resolve(s);
+            s.dispose();
+            s = undefined;
+            deferreds.delete(deferred);
+            deferred.dispose();
+            pump();
+          } catch (err) {
+            if (s) {
+              try {
+                s.dispose();
+              } catch {}
+            }
+            deferreds.delete(deferred);
+            try {
+              deferred.dispose();
+            } catch {}
+            const msg = err instanceof Error ? err.message : String(err);
+            const isOom = /out of memory|memory access out of bounds/i.test(msg);
+            settle({
+              ok: false,
+              error: interruptError(interruptedBy, timeoutMs, cpuSliceMs) ?? {
+                name: isOom ? "InternalError" : err instanceof Error ? err.name : "Error",
+                message: isOom ? "out of memory" : msg,
+              },
+              logs,
+            });
+          }
         });
       return deferred.handle;
     });
@@ -229,10 +262,29 @@ export async function runInSandbox(code: string, host: HostHandler, extraPrelude
     hostFn.dispose();
 
     const done = ctx.newFunction("__done", (jsonH) => {
-      const r = JSON.parse(ctx.getString(jsonH));
       // An interrupt inside an async function surfaces as a rejection; report it as the timeout it is.
       const interrupted = interruptError(interruptedBy, timeoutMs, cpuSliceMs);
-      settle(r.ok && !interrupted ? { ok: true, value: r.value, logs } : { ok: false, error: interrupted ?? r.error, logs });
+      let r: any;
+      try {
+        r = JSON.parse(ctx.getString(jsonH));
+      } catch {
+        settle({ ok: false, error: interrupted ?? { name: "Error", message: "Sandbox returned invalid result payload" }, logs });
+        return;
+      }
+      if (r && typeof r === "object" && r.ok === true && !interrupted) {
+        settle({ ok: true, value: r.value, logs });
+      } else {
+        const e = r && typeof r === "object" && r.error && typeof r.error === "object" ? r.error : undefined;
+        settle({
+          ok: false,
+          error: interrupted ?? {
+            name: typeof e?.name === "string" && e.name ? e.name : "Error",
+            message: typeof e?.message === "string" ? e.message : String(e?.message ?? "Script failed"),
+            ...(typeof e?.stack === "string" ? { stack: e.stack } : {}),
+          },
+          logs,
+        });
+      }
     });
     ctx.setProp(ctx.global, "__done", done);
     done.dispose();
@@ -247,7 +299,7 @@ export async function runInSandbox(code: string, host: HostHandler, extraPrelude
     pre.value.dispose();
 
     const compilesAsExpression = (source: string) => {
-      const compiled = ctx.evalCode(`(${source});`, "check.js", { compileOnly: true });
+      const compiled = ctx.evalCode(`(${source}\n);`, "check.js", { compileOnly: true });
       if (compiled.error) {
         compiled.error.dispose();
         return false;
@@ -258,11 +310,28 @@ export async function runInSandbox(code: string, host: HostHandler, extraPrelude
     const program = `
 (() => {
   const done = __done; delete globalThis.__done;
-  const safe = (v) => { try { return JSON.stringify({ ok: true, value: v === undefined ? null : v }); }
-    catch (e) { return JSON.stringify({ ok: false, error: { name: "TypeError", message: "Script result is not JSON-serializable: " + e.message } }); } };
-  ${wrapUserCode(code, compilesAsExpression)}.then(
+  const stringify = JSON.stringify, then = Promise.prototype.then, Str = String;
+  const safeStr = (v, fallback) => { try { return typeof v === "string" ? v : Str(v); } catch { return fallback; } };
+  const safe = (v) => {
+    try {
+      const json = stringify(v === undefined ? null : v);
+      if (typeof json !== "string") return stringify({ ok: false, error: { name: "TypeError", message: "Script result is not JSON-serializable" } });
+      return '{"ok":true,"value":' + json + '}';
+    } catch (e) {
+      return stringify({ ok: false, error: { name: "TypeError", message: "Script result is not JSON-serializable: " + safeStr(e && e.message, "unknown") } });
+    }
+  };
+  const safeErr = (e) => {
+    let name = "Error", message = "", stack;
+    try { if (e && typeof e === "object" && e.name) name = safeStr(e.name, "Error"); } catch {}
+    try { message = e && typeof e === "object" && e.message !== undefined ? safeStr(e.message, "[unprintable]") : safeStr(e, "[unprintable]"); } catch { message = "[unprintable]"; }
+    try { if (e && typeof e === "object" && e.stack !== undefined) stack = safeStr(e.stack, undefined); } catch {}
+    return stringify({ ok: false, error: stack !== undefined ? { name, message, stack } : { name, message } });
+  };
+  then.call(
+    ${wrapUserCode(code, compilesAsExpression)},
     (v) => done(safe(v)),
-    (e) => done(JSON.stringify({ ok: false, error: { name: (e && e.name) || "Error", message: String(e && e.message !== undefined ? e.message : e), stack: e && e.stack } })),
+    (e) => done(safeErr(e)),
   );
 })();`;
     sliceStart = Date.now();
@@ -298,10 +367,13 @@ export async function runInSandbox(code: string, host: HostHandler, extraPrelude
     }
     try {
       ctx.dispose();
+    } catch {
+      // A script that was cut off mid-flight can leave objects QuickJS considers leaked.
+    }
+    try {
       runtime.dispose();
     } catch {
-      // A script that was cut off mid-flight can leave objects QuickJS considers leaked; the
-      // runtime is discarded either way.
+      // Dispose the runtime independently so shared QuickJSSource instances do not leak it.
     }
   }
 }

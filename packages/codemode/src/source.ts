@@ -24,15 +24,18 @@ export interface ToolSource {
   settle(quietMs?: number, timeoutMs?: number): Promise<void>;
   /**
    * Invoke a tool. Resolves with `navigated` when the tool's document goes away before it answers,
-   * and with `{ status: "error", stale: true }` when the call was refused before it ran (the
-   * registration was replaced), which code mode retries against the current registration.
+   * with `canceled` when aborted via `signal`, and with `{ status: "error", stale: true }` when the
+   * call was refused before it ran (the registration was replaced), which code mode retries against
+   * the current registration.
    */
-  invoke(tool: ToolInfo, input: Record<string, unknown>, timeoutMs: number): Promise<InvokeOutcome>;
+  invoke(tool: ToolInfo, input: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<InvokeOutcome>;
   /** Navigate the page, and wait for it to load and settle. */
   navigate(url: string, timeoutMs?: number): Promise<void>;
   /** Go back in the history. Resolves false when there is no previous entry. */
   back(timeoutMs?: number): Promise<boolean>;
   reload(timeoutMs?: number): Promise<void>;
+  /** Release listeners, timers, or connections owned by this source. */
+  dispose?(): void | Promise<void>;
 }
 
 export function isToolSource(value: unknown): value is ToolSource {

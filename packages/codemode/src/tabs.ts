@@ -9,6 +9,7 @@
  */
 import { WebMcpUnsupportedError, ToolTimeoutError, type InvokeOutcome, type ToolInfo } from "./registry.js";
 import type { ToolSource } from "./source.js";
+import { sameUrl, settleSource, toolSignature, waitForToolFrom } from "./source-utils.js";
 import { tabAgent } from "./tab-agent.js";
 
 export interface ChromeTabSourceOptions {
@@ -70,6 +71,8 @@ export class ChromeTabSource implements ToolSource {
   /** Port name shared with the injected agent; unique per source, so several sources can coexist. */
   private readonly channel = `webmcp-codemode:${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
   private tools: ToolInfo[] = [];
+  /** Cached tool signatures by `${frameId}::${name}` to avoid O(N^2) scans in onTools(). */
+  private toolIndex = new Map<string, { info: ToolInfo; sig: string }>();
   /** The newest snapshot id the agent listed for each tool name. */
   private latest = new Map<string, AgentTool>();
   /** The newest snapshot id the agent had handed out when it sent its last listing. */
@@ -78,6 +81,8 @@ export class ChromeTabSource implements ToolSource {
   private readonly listeners = new Set<() => void>();
   private readonly loadListeners = new Set<(event: LoadEvent) => void>();
   private readonly cleanup: Array<() => void> = [];
+  /** In-flight injections keyed by documentId (or "" for current main frame) to prevent duplicate port churn. */
+  private readonly injecting = new Map<string, Promise<boolean>>();
   private port: any;
   private currentUrl = "";
   private documentId: string | undefined;
@@ -165,6 +170,7 @@ export class ChromeTabSource implements ToolSource {
     const tab = await this.chrome.tabs.get(this.tabId);
     this.currentUrl = tab.url ?? tab.pendingUrl ?? "";
     this.loading = tab.status === "loading";
+    let cancelHello = () => {};
     const hello = new Promise<void>((resolve) => {
       const done = () => {
         clearTimeout(timer);
@@ -172,14 +178,16 @@ export class ChromeTabSource implements ToolSource {
         resolve();
       };
       const timer = setTimeout(done, 2000);
+      cancelHello = done;
       this.helloWaiters.add(done);
     });
     // Pages the extension may not script (chrome://, the Web Store) have no tools; that is not fatal.
     if (await this.inject()) await hello;
+    else cancelHello();
     if (this.supported === false) throw new WebMcpUnsupportedError();
   }
 
-  /** Stop listening, disconnect from the page, and fail calls still waiting for an answer. */
+  /** Stop listening, disconnect from the page, and fail calls or navigations still waiting. */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -190,10 +198,15 @@ export class ChromeTabSource implements ToolSource {
       // already closed
     }
     this.port = undefined;
+    for (const w of [...this.helloWaiters]) w();
+    this.helloWaiters.clear();
+    this.loadEvent({ kind: "error", url: this.currentUrl, error: `Tab ${this.tabId} is gone` });
+    this.loadListeners.clear();
     for (const [id, p] of this.pending) {
       this.forget(id);
       p.resolve({ status: "error", error: `Tab ${this.tabId} is gone` });
     }
+    this.changed();
   }
 
   url(): string {
@@ -214,47 +227,36 @@ export class ChromeTabSource implements ToolSource {
   }
 
   waitForTool(name: string, timeoutMs: number, signal?: AbortSignal): Promise<ToolInfo | undefined> {
-    if (signal?.aborted) return Promise.resolve(undefined);
-    const found = this.get(name);
-    if (found || timeoutMs <= 0) return Promise.resolve(found);
-    return new Promise((resolve) => {
-      const done = (tool: ToolInfo | undefined) => {
-        clearTimeout(timer);
-        off();
-        signal?.removeEventListener("abort", abort);
-        resolve(tool);
-      };
-      const abort = () => done(undefined);
-      const timer = setTimeout(() => done(undefined), timeoutMs);
-      const off = this.onChange(() => {
-        const tool = this.get(name);
-        if (tool) done(tool);
-      });
-      signal?.addEventListener("abort", abort, { once: true });
-    });
+    return waitForToolFrom(
+      {
+        get: (n) => this.get(n),
+        onChange: (l) => this.onChange(l),
+        isDisposed: () => this.disposed,
+      },
+      name,
+      timeoutMs,
+      signal,
+    );
   }
 
-  async settle(quietMs = 150, timeoutMs = 5000): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    const firstToolWaitMs = this.options.firstToolWaitMs ?? 2000;
-    for (;;) {
-      const now = Date.now();
-      const quietFor = now - this.lastChange;
-      const waitingForTools = !this.tools.length ? this.mainNavigatedAt + firstToolWaitMs - now : 0;
-      if ((quietFor >= quietMs && !this.loading && waitingForTools <= 0) || now >= deadline || this.disposed) return;
-      await new Promise<void>((resolve) => {
-        const done = () => {
-          clearTimeout(timer);
-          off();
-          resolve();
-        };
-        const timer = setTimeout(done, Math.max(10, Math.min(Math.max(quietMs - quietFor, waitingForTools), deadline - now)));
-        const off = this.onChange(done);
-      });
-    }
+  settle(quietMs = 150, timeoutMs = 5000): Promise<void> {
+    return settleSource(
+      {
+        onChange: (l) => this.onChange(l),
+        lastChangeAt: () => this.lastChange,
+        isLoading: () => this.loading,
+        hasTools: () => this.tools.length > 0,
+        mainNavigatedAt: () => this.mainNavigatedAt,
+        isDisposed: () => this.disposed,
+      },
+      quietMs,
+      timeoutMs,
+      this.options.firstToolWaitMs ?? 2000,
+    );
   }
 
-  async invoke(tool: ToolInfo, input: Record<string, unknown>, timeoutMs: number): Promise<InvokeOutcome> {
+  async invoke(tool: ToolInfo, input: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<InvokeOutcome> {
+    if (signal?.aborted) return { status: "canceled" };
     const port = this.port;
     // The tool belongs to a document that is gone, or the page is not connected: nothing ran.
     if (this.disposed) return { status: "error", error: `Tab ${this.tabId} is gone` };
@@ -268,6 +270,18 @@ export class ChromeTabSource implements ToolSource {
       this.forget(id);
       return { status: "error", error: "The tool's page is gone", stale: true };
     }
+    const onAbort = () => {
+      const entry = this.pending.get(id);
+      if (!entry) return;
+      this.forget(id);
+      try {
+        port.postMessage({ type: "cancel", id });
+      } catch {
+        // the page is gone already
+      }
+      entry.resolve({ status: "canceled" });
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
@@ -290,10 +304,12 @@ export class ChromeTabSource implements ToolSource {
       return await Promise.race([result, timeout]);
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
 
   async navigate(url: string, timeoutMs = 30_000): Promise<void> {
+    if (this.disposed) throw new Error(`Navigation to ${url} failed: Tab ${this.tabId} is gone`);
     const loaded = this.waitForLoad(timeoutMs, (e, committed) => {
       if (e.kind === "same-document") return sameUrl(e.url, url);
       return committed;
@@ -310,6 +326,7 @@ export class ChromeTabSource implements ToolSource {
   }
 
   async back(timeoutMs = 30_000): Promise<boolean> {
+    if (this.disposed) throw new Error(`Going back failed: Tab ${this.tabId} is gone`);
     const loaded = this.waitForLoad(timeoutMs, (e, committed) => e.kind === "same-document" || committed);
     try {
       await this.chrome.tabs.goBack(this.tabId);
@@ -325,6 +342,7 @@ export class ChromeTabSource implements ToolSource {
   }
 
   async reload(timeoutMs = 30_000): Promise<void> {
+    if (this.disposed) throw new Error(`Reload failed: Tab ${this.tabId} is gone`);
     const loaded = this.waitForLoad(timeoutMs, (e, committed) => committed);
     try {
       await this.chrome.tabs.reload(this.tabId);
@@ -401,20 +419,29 @@ export class ChromeTabSource implements ToolSource {
     return this.documentId ?? `generation-${this.generation}`;
   }
 
-  /** Inject the agent into the main frame's document (the current one if no id is given). Resolves false if the page cannot be scripted. */
-  private async inject(documentId?: string): Promise<boolean> {
-    if (this.disposed) return false;
-    try {
-      await this.chrome.scripting.executeScript({
-        target: documentId ? { tabId: this.tabId, documentIds: [documentId] } : { tabId: this.tabId, frameIds: [0] },
-        func: tabAgent,
-        args: [this.channel],
-        injectImmediately: true,
-      });
-      return true;
-    } catch {
-      return false;
-    }
+  /** Inject the agent into the main frame's document (the current one if no id is given). Deduplicates concurrent calls for the same document. */
+  private inject(documentId?: string): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    const key = documentId ?? "";
+    const inflight = this.injecting.get(key);
+    if (inflight) return inflight;
+    const promise: Promise<boolean> = (async () => {
+      try {
+        await this.chrome.scripting.executeScript({
+          target: documentId ? { tabId: this.tabId, documentIds: [documentId] } : { tabId: this.tabId, frameIds: [0] },
+          func: tabAgent,
+          args: [this.channel],
+          injectImmediately: true,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    })().finally(() => {
+      if (this.injecting.get(key) === promise) this.injecting.delete(key);
+    });
+    this.injecting.set(key, promise);
+    return promise;
   }
 
   private onCommitted(d: WebNavigationDetails) {
@@ -423,6 +450,7 @@ export class ChromeTabSource implements ToolSource {
     this.currentUrl = d.url;
     this.mainNavigatedAt = Date.now();
     this.tools = [];
+    this.toolIndex.clear();
     this.latest = new Map();
     this.listedUpTo = 0;
     // The old document's port closes on its own; it is no longer the one calls go to.
@@ -458,6 +486,13 @@ export class ChromeTabSource implements ToolSource {
         previous.disconnect();
       } catch {
         // already closed
+      }
+    }
+    // If a same-document reconnect arrived after a transient disconnect, cancel any unload grace timers for this generation.
+    for (const p of this.pending.values()) {
+      if (p.generation === this.generation && p.graceTimer) {
+        clearTimeout(p.graceTimer);
+        p.graceTimer = undefined;
       }
     }
     const generation = this.generation;
@@ -510,6 +545,7 @@ export class ChromeTabSource implements ToolSource {
     this.listedUpTo = Math.max(this.listedUpTo, upTo);
     const frameId = this.documentKey();
     const next: ToolInfo[] = [];
+    const nextIndex = new Map<string, { info: ToolInfo; sig: string }>();
     for (const t of incoming) {
       const info: ToolInfo = {
         toolId: t.id,
@@ -520,14 +556,19 @@ export class ChromeTabSource implements ToolSource {
         ...(t.annotations && Object.keys(t.annotations).length ? { annotations: t.annotations } : {}),
         frameId,
       };
-      const old = this.tools.find((o) => o.name === t.name && o.frameId === frameId);
+      const k = `${frameId}::${t.name}`;
+      const sig = toolSignature(info);
+      const prev = this.toolIndex.get(k);
       // A snapshot of an unchanged registration still runs; one of a replaced registration is
       // refused as stale, and the retry picks up the new object below.
-      next.push(old && sameDefinition(old, info) ? old : info);
+      const kept = prev && prev.sig === sig ? prev.info : info;
+      next.push(kept);
+      nextIndex.set(k, { info: kept, sig });
     }
     // By name, as getTools() lists them, whatever order the registrations came in.
     next.sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
     this.tools = next;
+    this.toolIndex = nextIndex;
     this.latest = new Map(incoming.map((t) => [t.name, t]));
     try {
       port.postMessage({
@@ -550,7 +591,11 @@ export class ChromeTabSource implements ToolSource {
     const newest = this.latest.get(tool.name);
     const i = this.tools.indexOf(tool);
     if (!newest || i < 0 || newest.id === tool.toolId) return;
-    this.tools[i] = { ...tool, toolId: newest.id };
+    const updated = { ...tool, toolId: newest.id };
+    this.tools[i] = updated;
+    const k = `${updated.frameId}::${updated.name}`;
+    const existing = this.toolIndex.get(k);
+    if (existing) existing.info = updated;
     this.changed();
   }
 
@@ -563,20 +608,6 @@ export class ChromeTabSource implements ToolSource {
   private changed() {
     this.lastChange = Date.now();
     for (const l of [...this.listeners]) l();
-  }
-}
-
-function sameDefinition(a: ToolInfo, b: ToolInfo): boolean {
-  const def = (t: ToolInfo) => JSON.stringify([t.description, t.inputSchema ?? null, t.outputSchema ?? null, t.annotations ?? null]);
-  return def(a) === def(b);
-}
-
-/** Whether two URLs name the same page, ignoring a trailing slash on an empty path. */
-function sameUrl(a: string, b: string): boolean {
-  try {
-    return new URL(a).href === new URL(b).href;
-  } catch {
-    return a === b;
   }
 }
 

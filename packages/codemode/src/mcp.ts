@@ -76,7 +76,15 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
   // Resolved here rather than imported, so the package loads where there is no `process` (in a browser).
   const input = options.input ?? (globalThis as any).process.stdin;
   const output = options.output ?? (globalThis as any).process.stdout;
-  const send = (msg: unknown) => output.write(JSON.stringify(msg) + "\n");
+  let outputClosed = false;
+  const send = (msg: unknown) => {
+    if (outputClosed) return;
+    try {
+      output.write(JSON.stringify(msg) + "\n");
+    } catch {
+      outputClosed = true;
+    }
+  };
   const inflight = new Set<Promise<unknown>>();
   // The API the client last listed. The description of webmcp_execute embeds it, so when a tool is
   // added, removed or redefined the client is told to list the tools again.
@@ -180,7 +188,7 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
       if (buffered) onLine(buffered.endsWith("\r") ? buffered.slice(0, -1) : buffered);
       buffered = "";
       offChange();
-      void Promise.all(inflight).then(() => resolve());
+      void Promise.allSettled(inflight).then(() => resolve());
     };
     input.on("end", close);
     input.on("close", close);

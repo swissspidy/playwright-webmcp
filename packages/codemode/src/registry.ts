@@ -15,10 +15,13 @@
  */
 
 import type { ToolSource } from "./source.js";
+import { sameUrl, settleSource, waitForToolFrom } from "./source-utils.js";
 
 export interface CdpLikeSession {
   send(method: string, params?: Record<string, unknown>): Promise<any>;
   on(event: string, handler: (params: any) => void): unknown;
+  off?(event: string, handler: (params: any) => void): unknown;
+  detach?(): Promise<unknown>;
 }
 
 export interface ToolAnnotations {
@@ -71,13 +74,14 @@ export interface RegistryOptions {
 interface Frame {
   url: string;
   parentId?: string;
-  /** Incremented on every cross-document navigation. */
+  /** Monotonically assigned per document lifecycle. */
   generation: number;
 }
 
 interface Pending {
   frameId: string;
   generation: number;
+  trackedAtStart: boolean;
   resolve: (outcome: InvokeOutcome) => void;
   graceTimer?: ReturnType<typeof setTimeout>;
 }
@@ -95,10 +99,13 @@ export class ToolRegistry implements ToolSource {
   /** Told when the main frame moves to a history entry without a load event: same document, or restored from the back/forward cache. */
   private readonly historyListeners = new Set<(url: string) => void>();
   private readonly loading = new Set<string>();
+  private readonly cdpCleanup: Array<() => void> = [];
   private lastChange = Date.now();
   /** When the main frame last loaded a new document (or when the registry started). */
   private mainNavigatedAt = Date.now();
-  private started = false;
+  private nextGeneration = 0;
+  private startPromise?: Promise<void>;
+  private disposed = false;
   mainFrameId = "";
 
   constructor(
@@ -107,10 +114,23 @@ export class ToolRegistry implements ToolSource {
   ) {}
 
   async start(): Promise<void> {
-    if (this.started) return;
-    this.started = true;
+    if (this.disposed) throw new Error("ToolRegistry has been disposed");
+    if (this.startPromise) return this.startPromise;
+    this.startPromise = this.doStart().catch((err) => {
+      this.startPromise = undefined;
+      for (const off of this.cdpCleanup.splice(0)) off();
+      throw err;
+    });
+    return this.startPromise;
+  }
+
+  private async doStart(): Promise<void> {
     const s = this.session;
-    s.on("WebMCP.toolsAdded", (p) => {
+    const listen = (event: string, handler: (params: any) => void) => {
+      s.on(event, handler);
+      if (typeof s.off === "function") this.cdpCleanup.push(() => s.off!(event, handler));
+    };
+    listen("WebMCP.toolsAdded", (p) => {
       for (const t of p.tools ?? []) {
         this.tools.set(key(t.frameId, t.name), {
           ...(t.toolId ? { toolId: t.toolId } : {}),
@@ -124,7 +144,7 @@ export class ToolRegistry implements ToolSource {
       }
       this.changed();
     });
-    s.on("WebMCP.toolsRemoved", (p) => {
+    listen("WebMCP.toolsRemoved", (p) => {
       for (const t of p.tools ?? []) {
         const k = key(t.frameId, t.name);
         // A removal for an older registration must not drop the newer one with the same name.
@@ -133,15 +153,20 @@ export class ToolRegistry implements ToolSource {
       }
       this.changed();
     });
-    s.on("WebMCP.toolResponded", (p) => this.onResponded(p));
-    s.on("Page.frameNavigated", (p) => {
+    listen("WebMCP.toolResponded", (p) => this.onResponded(p));
+    listen("Page.frameAttached", (p) => {
+      if (!this.frames.has(p.frameId)) {
+        this.frames.set(p.frameId, { url: "about:blank", parentId: p.parentFrameId, generation: ++this.nextGeneration });
+      }
+    });
+    listen("Page.frameNavigated", (p) => {
       this.onFrameNavigated(p.frame);
       // A page restored from the back/forward cache fires no load event.
       if (!p.frame.parentId && p.type === "BackForwardCacheRestore") for (const l of [...this.historyListeners]) l(p.frame.url + (p.frame.urlFragment ?? ""));
     });
-    s.on("Page.frameDetached", (p) => this.dropFrame(p.frameId));
+    listen("Page.frameDetached", (p) => this.dropFrame(p.frameId));
     // History API and fragment navigations: same document, same tools, new URL.
-    s.on("Page.navigatedWithinDocument", (p) => {
+    listen("Page.navigatedWithinDocument", (p) => {
       const frame = this.frames.get(p.frameId);
       if (!frame) return;
       frame.url = p.url;
@@ -149,30 +174,57 @@ export class ToolRegistry implements ToolSource {
       if (p.frameId === this.mainFrameId) for (const l of [...this.historyListeners]) l(p.url);
     });
     // A frame that is loading is about to replace its tools; settle() waits for it.
-    s.on("Page.frameStartedLoading", (p) => {
+    listen("Page.frameStartedLoading", (p) => {
       this.loading.add(p.frameId);
       this.changed();
     });
-    s.on("Page.frameStoppedLoading", (p) => {
+    listen("Page.frameStoppedLoading", (p) => {
       this.loading.delete(p.frameId);
       this.changed();
     });
-    s.on("Page.loadEventFired", () => {
+    listen("Page.loadEventFired", () => {
       for (const l of [...this.loadListeners]) l();
     });
     await s.send("Page.enable");
     const { frameTree } = await s.send("Page.getFrameTree");
     const visit = (node: any, parentId?: string) => {
-      this.frames.set(node.frame.id, { url: node.frame.url ?? "", parentId, generation: 0 });
+      // Preserve a newer frameNavigated event that arrived between Page.enable and Page.getFrameTree.
+      if (!this.frames.has(node.frame.id)) {
+        this.frames.set(node.frame.id, {
+          url: (node.frame.url ?? "") + (node.frame.urlFragment ?? ""),
+          parentId,
+          generation: ++this.nextGeneration,
+        });
+      }
       for (const child of node.childFrames ?? []) visit(child, node.frame.id);
     };
     visit(frameTree);
-    this.mainFrameId = frameTree.frame.id;
+    if (!this.mainFrameId) this.mainFrameId = frameTree.frame.id;
     try {
       await s.send("WebMCP.enable");
-    } catch {
-      throw new WebMcpUnsupportedError();
+    } catch (err) {
+      const msg = String((err as Error)?.message ?? err);
+      const code = (err as { code?: number })?.code;
+      if (code === -32601 || /wasn't found|not found|not implemented|unknown domain/i.test(msg)) {
+        throw new WebMcpUnsupportedError();
+      }
+      throw err;
     }
+  }
+
+  /** Detach CDP listeners (when supported) and cancel pending waits/invocations. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const off of this.cdpCleanup.splice(0)) off();
+    for (const [id, p] of this.pending) {
+      this.forget(id);
+      p.resolve({ status: "canceled" });
+    }
+    this.loadListeners.clear();
+    this.historyListeners.clear();
+    this.changed();
+    this.listeners.clear();
   }
 
   /** The main frame's URL. */
@@ -199,24 +251,16 @@ export class ToolRegistry implements ToolSource {
 
   /** Resolves with the tool once it is registered, or undefined after `timeoutMs`. */
   waitForTool(name: string, timeoutMs: number, signal?: AbortSignal): Promise<ToolInfo | undefined> {
-    if (signal?.aborted) return Promise.resolve(undefined);
-    const found = this.get(name);
-    if (found || timeoutMs <= 0) return Promise.resolve(found);
-    return new Promise((resolve) => {
-      const done = (tool: ToolInfo | undefined) => {
-        clearTimeout(timer);
-        off();
-        signal?.removeEventListener("abort", abort);
-        resolve(tool);
-      };
-      const abort = () => done(undefined);
-      const timer = setTimeout(() => done(undefined), timeoutMs);
-      const off = this.onChange(() => {
-        const tool = this.get(name);
-        if (tool) done(tool);
-      });
-      signal?.addEventListener("abort", abort, { once: true });
-    });
+    return waitForToolFrom(
+      {
+        get: (n) => this.get(n),
+        onChange: (l) => this.onChange(l),
+        isDisposed: () => this.disposed,
+      },
+      name,
+      timeoutMs,
+      signal,
+    );
   }
 
   /**
@@ -224,16 +268,20 @@ export class ToolRegistry implements ToolSource {
    * `quietMs`, or after `timeoutMs`. While the main frame has no tools, it also waits until
    * `firstToolWaitMs` after the main frame's last navigation, for a page that registers its tools late.
    */
-  async settle(quietMs = 150, timeoutMs = 5000): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    const firstToolWaitMs = this.options.firstToolWaitMs ?? 2000;
-    for (;;) {
-      const now = Date.now();
-      const quietFor = now - this.lastChange;
-      const waitingForTools = !this.hasMainFrameTools() ? this.mainNavigatedAt + firstToolWaitMs - now : 0;
-      if ((quietFor >= quietMs && !this.loading.size && waitingForTools <= 0) || now >= deadline) return;
-      await this.changeOrTimeout(Math.max(10, Math.min(Math.max(quietMs - quietFor, waitingForTools), deadline - now)));
-    }
+  settle(quietMs = 150, timeoutMs = 5000): Promise<void> {
+    return settleSource(
+      {
+        onChange: (l) => this.onChange(l),
+        lastChangeAt: () => this.lastChange,
+        isLoading: () => this.loading.size > 0,
+        hasTools: () => this.hasMainFrameTools(),
+        mainNavigatedAt: () => this.mainNavigatedAt,
+        isDisposed: () => this.disposed,
+      },
+      quietMs,
+      timeoutMs,
+      this.options.firstToolWaitMs ?? 2000,
+    );
   }
 
   private hasMainFrameTools(): boolean {
@@ -241,40 +289,35 @@ export class ToolRegistry implements ToolSource {
     return false;
   }
 
-  /** Sleeps for `ms`, or until the next change, whichever comes first. */
-  private changeOrTimeout(ms: number): Promise<void> {
-    return new Promise((resolve) => {
-      const done = () => {
-        clearTimeout(timer);
-        off();
-        resolve();
-      };
-      const timer = setTimeout(done, ms);
-      const off = this.onChange(done);
-    });
-  }
-
   /** Invoke a tool and wait for its outcome. */
-  async invoke(tool: ToolInfo, input: Record<string, unknown>, timeoutMs: number): Promise<InvokeOutcome> {
+  async invoke(tool: ToolInfo, input: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<InvokeOutcome> {
+    if (signal?.aborted || this.disposed) return { status: "canceled" };
     const frame = this.frames.get(tool.frameId);
+    const trackedAtStart = frame !== undefined;
     const generation = frame?.generation ?? 0;
     // One deadline covers both the command and the response.
     const deadline = Date.now() + timeoutMs;
     const timeoutError = () => new ToolTimeoutError(`Tool "${tool.name}" did not respond within ${timeoutMs} ms`);
     let invocationId: string;
     let sendTimer: ReturnType<typeof setTimeout> | undefined;
+    let onSendAbort: (() => void) | undefined;
     try {
       // Prefer the registration id: it fails cleanly if the tool was re-registered in the meantime,
       // instead of reaching a different registration that happens to share the name.
       const target = tool.toolId ? { toolId: tool.toolId } : { toolName: tool.name };
       const sent: Promise<{ invocationId: string }> = this.session.send("WebMCP.invokeTool", { frameId: tool.frameId, ...target, input });
-      const reply = await Promise.race([sent, new Promise<"timeout">((resolve) => (sendTimer = setTimeout(() => resolve("timeout"), timeoutMs)))]);
-      if (reply === "timeout") {
+      const aborted = new Promise<"aborted">((resolve) => {
+        onSendAbort = () => resolve("aborted");
+        signal?.addEventListener("abort", onSendAbort, { once: true });
+      });
+      const reply = await Promise.race([sent, new Promise<"timeout">((resolve) => (sendTimer = setTimeout(() => resolve("timeout"), timeoutMs))), aborted]);
+      if (reply === "timeout" || reply === "aborted") {
         // The command may still go through; cancel the invocation once its id is known.
         sent.then(
           ({ invocationId: late }) => void this.session.send("WebMCP.cancelInvocation", { invocationId: late }).catch(() => {}),
           () => {},
         );
+        if (reply === "aborted") return { status: "canceled" };
         throw timeoutError();
       }
       invocationId = reply.invocationId;
@@ -283,23 +326,42 @@ export class ToolRegistry implements ToolSource {
       return { status: "error", error: String((err as Error)?.message ?? err), stale: true };
     } finally {
       clearTimeout(sendTimer);
+      if (onSendAbort) signal?.removeEventListener("abort", onSendAbort);
     }
     const early = this.early.get(invocationId);
     if (early) {
       this.early.delete(invocationId);
-      return this.outcome(early, tool.frameId, generation);
+      return this.outcome(early, tool.frameId, generation, trackedAtStart);
+    }
+    if (signal?.aborted) {
+      void this.session.send("WebMCP.cancelInvocation", { invocationId }).catch(() => {});
+      return { status: "canceled" };
     }
     const result = new Promise<InvokeOutcome>((resolve) => {
-      this.pending.set(invocationId, { frameId: tool.frameId, generation, resolve });
+      this.pending.set(invocationId, { frameId: tool.frameId, generation, trackedAtStart, resolve });
       // The frame may have navigated or gone away between the command and now.
       const now = this.frames.get(tool.frameId);
-      if (!now || now.generation !== generation) this.startGrace(invocationId);
+      if ((trackedAtStart && !now) || (now && now.generation !== generation)) this.startGrace(invocationId);
     });
+    const onAbort = () => {
+      const entry = this.pending.get(invocationId);
+      if (!entry) return;
+      this.forget(invocationId);
+      void this.session.send("WebMCP.cancelInvocation", { invocationId }).catch(() => {});
+      entry.resolve({ status: "canceled" });
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(
         () => {
+          const entry = this.pending.get(invocationId);
           this.forget(invocationId);
+          // The frame already navigated away and we were only waiting for a late answer.
+          if (entry?.graceTimer) {
+            entry.resolve({ status: "navigated", url: this.frames.get(entry.frameId)?.url ?? "" });
+            return;
+          }
           void this.session.send("WebMCP.cancelInvocation", { invocationId }).catch(() => {});
           reject(timeoutError());
         },
@@ -310,6 +372,7 @@ export class ToolRegistry implements ToolSource {
       return await Promise.race([result, timeout]);
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
 
@@ -388,9 +451,9 @@ export class ToolRegistry implements ToolSource {
     return { promise, cancel };
   }
 
-  private outcome(p: Responded, frameId: string, generation: number): InvokeOutcome {
+  private outcome(p: Responded, frameId: string, generation: number, trackedAtStart: boolean): InvokeOutcome {
     const frame = this.frames.get(frameId);
-    const navigated = (frame?.generation ?? generation) !== generation || !frame;
+    const navigated = (trackedAtStart && !frame) || (frame !== undefined && frame.generation !== generation);
     if (p.status === "Completed") {
       if (!navigated) return { status: "completed", output: p.output };
       const placeholder = Array.isArray(p.output) && p.output.length === 0;
@@ -409,7 +472,7 @@ export class ToolRegistry implements ToolSource {
       return;
     }
     this.forget(p.invocationId);
-    entry.resolve(this.outcome(p, entry.frameId, entry.generation));
+    entry.resolve(this.outcome(p, entry.frameId, entry.generation, entry.trackedAtStart));
   }
 
   private forget(invocationId: string) {
@@ -428,11 +491,10 @@ export class ToolRegistry implements ToolSource {
   }
 
   private onFrameNavigated(frame: { id: string; url: string; parentId?: string; urlFragment?: string }) {
-    const prev = this.frames.get(frame.id);
     this.frames.set(frame.id, {
       url: frame.url + (frame.urlFragment ?? ""),
       parentId: frame.parentId,
-      generation: (prev?.generation ?? 0) + 1,
+      generation: ++this.nextGeneration,
     });
     if (!frame.parentId) {
       this.mainFrameId = frame.id;
@@ -446,13 +508,23 @@ export class ToolRegistry implements ToolSource {
   }
 
   private dropFrame(frameId: string) {
-    if (!this.frames.has(frameId)) return;
-    this.frames.delete(frameId);
-    this.loading.delete(frameId);
-    for (const [k, t] of this.tools) if (t.frameId === frameId) this.tools.delete(k);
+    const hadFrame = this.frames.delete(frameId);
+    const wasLoading = this.loading.delete(frameId);
+    let touched = hadFrame || wasLoading;
+    for (const [k, t] of this.tools) {
+      if (t.frameId === frameId) {
+        this.tools.delete(k);
+        touched = true;
+      }
+    }
     for (const [id, f] of this.frames) if (f.parentId === frameId) this.dropFrame(id);
-    for (const [id, p] of this.pending) if (p.frameId === frameId) this.startGrace(id);
-    this.changed();
+    for (const [id, p] of this.pending) {
+      if (p.frameId === frameId) {
+        this.startGrace(id);
+        touched = true;
+      }
+    }
+    if (touched) this.changed();
   }
 
   private changed() {
@@ -463,13 +535,4 @@ export class ToolRegistry implements ToolSource {
 
 function key(frameId: string, name: string) {
   return `${frameId}::${name}`;
-}
-
-/** Whether two URLs name the same history entry, after normalization. */
-function sameUrl(a: string, b: string): boolean {
-  try {
-    return new URL(a).href === new URL(b).href;
-  } catch {
-    return a === b;
-  }
 }

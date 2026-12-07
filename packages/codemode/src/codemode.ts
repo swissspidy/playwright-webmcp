@@ -151,6 +151,8 @@ export class CodeMode {
     /** Where the page's tools come from: a `ToolRegistry` over CDP, or the `ToolSource` passed to `create()`. */
     readonly registry: ToolSource,
     private readonly options: CodeModeOptions,
+    private readonly ownedRegistry = false,
+    private readonly ownedSession?: CdpLikeSession,
   ) {
     for (const p of options.knownPages ?? []) this.pages.set(p.page, structuredClone(p));
     this.remember();
@@ -162,12 +164,33 @@ export class CodeMode {
    * `firstToolWaitMs`) only apply to CDP targets; a `ToolSource` takes its own.
    */
   static async create(target: PageLike | CdpLikeSession | ToolSource, options: CodeModeOptions = {}): Promise<CodeMode> {
-    const registry = isToolSource(target)
-      ? target
-      : new ToolRegistry(await sessionFor(target), { navigationGraceMs: options.navigationGraceMs, firstToolWaitMs: options.firstToolWaitMs });
-    await registry.start?.();
-    await registry.settle();
-    return new CodeMode(registry, options);
+    let registry: ToolSource;
+    let ownedRegistry = false;
+    let ownedSession: CdpLikeSession | undefined;
+    if (isToolSource(target)) {
+      registry = target;
+    } else {
+      const passedSession = typeof (target as CdpLikeSession).send === "function" && typeof (target as CdpLikeSession).on === "function";
+      const session = await sessionFor(target);
+      if (!passedSession) ownedSession = session;
+      registry = new ToolRegistry(session, { navigationGraceMs: options.navigationGraceMs, firstToolWaitMs: options.firstToolWaitMs });
+      ownedRegistry = true;
+    }
+    try {
+      await registry.start?.();
+      await registry.settle();
+    } catch (err) {
+      if (ownedRegistry) await registry.dispose?.();
+      await ownedSession?.detach?.().catch(() => {});
+      throw err;
+    }
+    return new CodeMode(registry, options, ownedRegistry, ownedSession);
+  }
+
+  /** Release resources owned by this CodeMode instance (registry listeners and any CDP session opened by `create()`). */
+  async dispose(): Promise<void> {
+    if (this.ownedRegistry) await this.registry.dispose?.();
+    await this.ownedSession?.detach?.().catch(() => {});
   }
 
   get toolWaitMs() {
@@ -196,6 +219,8 @@ export class CodeMode {
   private async rememberBeforeLeaving(signal: AbortSignal, operation: string): Promise<void> {
     await this.registry.settle();
     this.remember();
+    // Explicit browser navigation supersedes any unconsumed tool-navigation route.
+    this.lastNavigation = undefined;
     // The script may have ended while the page settled; a navigation must not outlive it.
     if (signal.aborted) throw hostError("NavigationCanceledError", `browser.${operation}() was not started: the script ended`);
   }
@@ -215,22 +240,34 @@ export class CodeMode {
       if (nav.from !== key && !via.some((v) => v.tool === nav.tool && v.from === nav.from)) via.push({ tool: nav.tool, from: nav.from });
       this.lastNavigation = undefined;
     }
-    const seen = new Set<string>();
-    const pageTools = tools
-      .filter((t) => !seen.has(t.name) && !!seen.add(t.name))
-      .map(({ name, description, inputSchema, outputSchema, annotations }) => ({
-        name,
-        description,
-        ...(inputSchema ? { inputSchema } : {}),
-        ...(outputSchema ? { outputSchema } : {}),
-        ...(annotations ? { annotations } : {}),
-      }));
+    const pageToolsByName = new Map<string, KnownPage["tools"][number]>();
+    for (const t of tools) {
+      if (pageToolsByName.has(t.name)) continue;
+      pageToolsByName.set(t.name, {
+        name: t.name,
+        description: t.description,
+        ...(t.inputSchema ? { inputSchema: t.inputSchema } : {}),
+        ...(t.outputSchema ? { outputSchema: t.outputSchema } : {}),
+        ...(t.annotations ? { annotations: t.annotations } : {}),
+      });
+    }
     // Merged with the tools seen there before: a page's tools can depend on its state (one appears
     // once another has been used), and the next visit may need any of them. Newer definitions win.
-    const merged = [...(known?.tools ?? []).map((t) => pageTools.find((n) => n.name === t.name) ?? t)];
-    for (const t of pageTools) if (!merged.some((m) => m.name === t.name)) merged.push(t);
+    const merged: KnownPage["tools"] = [];
+    const included = new Set<string>();
+    for (const prev of known?.tools ?? []) {
+      const updated = pageToolsByName.get(prev.name) ?? prev;
+      merged.push(updated);
+      included.add(prev.name);
+    }
+    for (const [name, tool] of pageToolsByName) {
+      if (!included.has(name)) merged.push(tool);
+    }
     this.pages.delete(key);
     this.pages.set(key, { page: key, url, tools: merged, via });
+    // Cap remembered pages (LRU eviction) so long browsing sessions do not grow unboundedly.
+    const maxStored = Math.max((this.options.maxKnownPages ?? 20) + 10, 50);
+    while (this.pages.size > maxStored) this.pages.delete(this.pages.keys().next().value!);
   }
 
   /** Run a script. Scripts run one at a time per page. */
@@ -257,7 +294,7 @@ export class CodeMode {
       switch (op) {
         case "call":
           if (++callCount > maxCalls) throw hostError("CallLimitError", `A script may make at most ${maxCalls} tool calls`);
-          return this.call(String(payload?.name), payload?.args ?? {}, calls, controller.signal);
+          return this.call(String(payload?.name), payload?.args === undefined ? {} : payload.args, calls, controller.signal);
         case "url":
           return registry.url();
         case "tools":
@@ -293,9 +330,23 @@ export class CodeMode {
           return null;
         case "waitForTool":
           return Boolean(await registry.waitForTool(String(payload?.name), Number(payload?.timeoutMs ?? this.toolWaitMs), controller.signal));
-        case "sleep":
-          await new Promise((resolve) => setTimeout(resolve, Math.min(Math.max(0, Number(payload?.ms) || 0), 30_000)));
+        case "sleep": {
+          const ms = Math.min(Math.max(0, Number(payload?.ms) || 0), 30_000);
+          if (!controller.signal.aborted && ms > 0) {
+            await new Promise<void>((resolve) => {
+              const onAbort = () => {
+                clearTimeout(timer);
+                resolve();
+              };
+              const timer = setTimeout(() => {
+                controller.signal.removeEventListener("abort", onAbort);
+                resolve();
+              }, ms);
+              controller.signal.addEventListener("abort", onAbort, { once: true });
+            });
+          }
           return null;
+        }
         default:
           throw hostError("TypeError", `Unknown operation ${op}`);
       }
@@ -308,31 +359,31 @@ export class CodeMode {
     try {
       const providers = this.providers(host);
       const executor = this.options.executor ?? new QuickJSExecutor(this.options);
-      if (typeof (executor as Partial<DetailedExecutor>).run === "function") {
-        try {
+      try {
+        if (typeof (executor as Partial<DetailedExecutor>).run === "function") {
           sandbox = await (executor as DetailedExecutor).run(code, providers);
-        } catch (err) {
-          // The executor itself failed (e.g. its sandbox page never answered): a failed run, not a throw.
-          sandbox = {
-            ok: false,
-            error: { name: err instanceof Error ? err.name : "Error", message: err instanceof Error ? err.message : String(err) },
-            logs: [],
-          };
+        } else {
+          const r = await executor.execute(code, providers);
+          const logs = (r.logs ?? []).map(parseLog);
+          sandbox = r.error === undefined ? { ok: true, value: r.result ?? null, logs } : { ok: false, error: { name: "Error", message: r.error }, logs };
         }
-      } else {
-        const r = await executor.execute(code, providers);
-        const logs = (r.logs ?? []).map(parseLog);
-        sandbox = r.error === undefined ? { ok: true, value: r.result ?? null, logs } : { ok: false, error: { name: "Error", message: r.error }, logs };
+      } catch (err) {
+        // The executor itself failed (e.g. its sandbox page never answered): a failed run, not a throw.
+        sandbox = {
+          ok: false,
+          error: { name: err instanceof Error ? err.name : "Error", message: err instanceof Error ? err.message : String(err) },
+          logs: [],
+        };
       }
     } finally {
       const endedAt = Date.now();
       snapshot = calls.map((call) => ({ ...call, ...(call.outcome === "pending" ? { durationMs: endedAt - call.startedAt } : {}) }));
-      // Stop waits the script started but no longer needs.
+      // Stop waits and in-flight tool calls the script started but no longer needs.
       controller.abort();
     }
-    // A tool may schedule a navigation just after answering; give it a moment to start.
-    const lastCallEnd = Math.max(0, ...snapshot.map((c) => c.startedAt + c.durationMs));
-    const grace = lastCallEnd + 250 - Date.now();
+    // A tool that actually ran may schedule a navigation just after answering; give it a moment to start.
+    const lastCallEnd = Math.max(0, ...snapshot.filter((c) => c.invoked).map((c) => c.startedAt + c.durationMs));
+    const grace = lastCallEnd ? lastCallEnd + 250 - Date.now() : 0;
     if (grace > 0) await new Promise((resolve) => setTimeout(resolve, grace));
     await registry.settle();
     this.remember();
@@ -361,18 +412,19 @@ export class CodeMode {
    * `browser` holds the navigation helpers.
    */
   private providers(host: (op: string, payload?: unknown) => Promise<unknown>): ResolvedProvider[] {
-    const tools = new Proxy({} as Record<string, ToolFn>, {
+    const tools = new Proxy(Object.create(null) as Record<string, ToolFn>, {
       get: (_, name) => (typeof name === "string" ? (args?: unknown) => host("call", { name, args: args === undefined ? {} : args }) : undefined),
     });
-    const browser: Record<string, ToolFn> = {
+    const browser: Record<string, ToolFn> = Object.assign(Object.create(null), {
       url: () => host("url"),
       tools: () => host("tools"),
-      goto: (url) => host("goto", { url: String(url) }),
+      goto: (url: unknown) => host("goto", { url: String(url) }),
       back: () => host("back"),
       reload: () => host("reload"),
-      waitForTool: (name, options) => host("waitForTool", { name: String(name), timeoutMs: (options as { timeoutMs?: number } | undefined)?.timeoutMs }),
-      sleep: (ms) => host("sleep", { ms: Number(ms) }),
-    };
+      waitForTool: (name: unknown, options: unknown) =>
+        host("waitForTool", { name: String(name), timeoutMs: (options as { timeoutMs?: number } | undefined)?.timeoutMs }),
+      sleep: (ms: unknown) => host("sleep", { ms: Number(ms) }),
+    });
     return [
       { name: "tools", fns: tools },
       { name: "codemode", fns: tools },
@@ -393,7 +445,9 @@ export class CodeMode {
     // The registration the policy approved. A retry can land on a replacement registration with other
     // annotations or in another document, so a different registration is approved again.
     let approved: ToolInfo | undefined;
-    for (let attempt = 0; ; attempt++) {
+    let reregisterAttempts = 0;
+    let staleAttempts = 0;
+    for (;;) {
       const tool = await registry.waitForTool(name, this.toolWaitMs, signal);
       if (!tool) {
         const available = names(registry.list());
@@ -433,7 +487,7 @@ export class CodeMode {
       // start over with the current registration instead, which is approved on its own.
       const current = registry.get(name);
       if (!current || !sameRegistration(tool, current)) {
-        if (attempt >= 5) {
+        if (++reregisterAttempts > 5) {
           finish({ outcome: "error", error: "kept being re-registered" });
           throw hostError("ToolError", `Tool "${name}" kept being re-registered; the call was not started`, { tool: name });
         }
@@ -443,7 +497,7 @@ export class CodeMode {
       const from = pageKey(registry.url());
       record.invoked = true;
       record.dispatch = ++this.dispatched;
-      const outcome: InvokeOutcome = await registry.invoke(tool, args, this.options.toolTimeoutMs ?? 30_000).catch((err) => ({
+      const outcome: InvokeOutcome = await registry.invoke(tool, args, this.options.toolTimeoutMs ?? 30_000, signal).catch((err) => ({
         status: "error" as const,
         error: String(err?.message ?? err),
       }));
@@ -453,7 +507,7 @@ export class CodeMode {
         // Refused before it ran: the page never received this call.
         record.invoked = undefined;
         record.dispatch = undefined;
-        if (attempt < 2) continue;
+        if (++staleAttempts <= 2) continue;
       }
       switch (outcome.status) {
         case "completed": {
