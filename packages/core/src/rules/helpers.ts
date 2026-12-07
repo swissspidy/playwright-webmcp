@@ -54,9 +54,21 @@ export function* propertySchemas(
   seen.delete(schema);
 }
 
-const SUBSCHEMA_MAP_KEYS = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"] as const;
+const SUBSCHEMA_MAP_KEYS = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"] as const;
 const SUBSCHEMA_ARRAY_KEYS = ["allOf", "anyOf", "oneOf", "prefixItems"] as const;
-const SUBSCHEMA_SINGLE_KEYS = ["items", "additionalProperties", "not", "if", "then", "else", "contains", "propertyNames"] as const;
+const SUBSCHEMA_SINGLE_KEYS = [
+  "items",
+  "additionalItems",
+  "additionalProperties",
+  "unevaluatedProperties",
+  "unevaluatedItems",
+  "not",
+  "if",
+  "then",
+  "else",
+  "contains",
+  "propertyNames",
+] as const;
 
 /**
  * Semantic JSON Schema walk: yields `(path, subschema)` only for schema nodes,

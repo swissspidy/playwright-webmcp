@@ -94,8 +94,18 @@ export function reconcileCalls(expected: ExpectedCallNode[] | null | undefined, 
     for (const c of snapshot) consumed.add(c);
   };
 
+  const failedOrdered = new WeakMap<ExpectedCallNode[], Set<string>>();
+  const orderedMemoKey = (index: number, from: number): string => {
+    const future: number[] = [];
+    for (const c of consumed) if (c >= from) future.push(c);
+    future.sort((a, b) => a - b);
+    return `${index}:${from}:${future.join(",")}`;
+  };
+
   // Returns the index after the last consumed call, or -1 on failure.
   function matchOrdered(nodes: ExpectedCallNode[], from: number, index = 0): number {
+    const memoKey = trying > 0 ? orderedMemoKey(index, from) : undefined;
+    if (memoKey !== undefined && failedOrdered.get(nodes)?.has(memoKey)) return -1;
     let cursor = from;
     for (let i = index; i < nodes.length; i++) {
       const node = nodes[i];
@@ -120,7 +130,17 @@ export function reconcileCalls(expected: ExpectedCallNode[] | null | undefined, 
         continue;
       }
       const next = matchNode(node, cursor);
-      if (next === -1) return -1;
+      if (next === -1) {
+        if (memoKey !== undefined) {
+          let set = failedOrdered.get(nodes);
+          if (!set) {
+            set = new Set();
+            failedOrdered.set(nodes, set);
+          }
+          set.add(memoKey);
+        }
+        return -1;
+      }
       cursor = next;
     }
     return cursor;

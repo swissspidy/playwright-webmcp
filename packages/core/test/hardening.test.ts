@@ -328,3 +328,53 @@ test("diffContracts and renderToolDocs handle key order and malformed schemas sa
   const md = renderToolDocs(c1);
   assert.match(md, /## `search`/);
 });
+
+test("review fixes: bounded optional backtracking, combined bounds, capped valid omission, custom capability patterns, and extended schema keywords", () => {
+  // 30 optional calls followed by a missing required call must not blow up exponentially.
+  const expected = [...Array.from({ length: 30 }, () => ({ functionName: "a", optional: true })), { functionName: "b" }];
+  const actual = Array.from({ length: 30 }, () => ({ name: "a", args: {} }));
+  const t0 = Date.now();
+  const rec = reconcileCalls(expected, actual);
+  assert.equal(rec.ok, false);
+  assert.ok(Date.now() - t0 < 500);
+
+  // Combined inclusive + exclusive numeric bounds respect the strictest pair.
+  const bounded = sampleValue({ type: "number", minimum: 0, exclusiveMinimum: -1, maximum: 2, exclusiveMaximum: 1 }) as number;
+  assert.ok(bounded >= 0 && bounded > -1 && bounded <= 2 && bounded < 1);
+
+  // Capped minItems/minLength samples are not mislabeled as valid-minimal.
+  const capped = generateArguments({
+    type: "object",
+    properties: { items: { type: "array", items: { type: "string" }, minItems: 101 } },
+    required: ["items"],
+  });
+  assert.ok(!capped.some((c) => c.kind === "valid-minimal" || c.kind === "valid-full"));
+
+  // Custom sources pattern matching raw snake_case name still triggers capability-trifecta.
+  const capRes = lintTools(
+    [
+      { name: "fetch_reviews", description: "Gets data.", annotations: { readOnlyHint: true } },
+      { name: "publish_post", description: "Publishes externally.", annotations: { readOnlyHint: false } },
+    ],
+    { rules: { "capability-trifecta": { severity: "warning", sources: "^fetch_reviews$" } } },
+  );
+  assert.ok(capRes.findings.some((f) => f.ruleId === "capability-trifecta"));
+
+  // schema-valued dependencies and additionalItems / unevaluatedProperties are traversed by walkSubschemas.
+  const kwRes = lintTools([
+    {
+      name: "complex",
+      description: "Complex schema.",
+      inputSchema: {
+        type: "object",
+        properties: { arr: { type: "array", additionalItems: { $ref: "#/$defs/item" } } },
+        dependencies: { a: { not: { required: ["b"] } }, c: ["d"] },
+        unevaluatedProperties: { $ref: "#/$defs/extra" },
+      },
+    },
+  ]);
+  const kwFindings = kwRes.findings.filter((f) => f.ruleId === "schema-unsupported-keywords");
+  assert.ok(kwFindings.some((f) => f.path?.includes("/dependencies/a")));
+  assert.ok(kwFindings.some((f) => f.path?.includes("/additionalItems")));
+  assert.ok(kwFindings.some((f) => f.path?.includes("/unevaluatedProperties")));
+});

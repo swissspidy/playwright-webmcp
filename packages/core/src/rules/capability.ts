@@ -35,7 +35,7 @@ const EGRESS_SINK = /\b(send|email|mail|post|publish|share|submit|upload|tweet|m
 
 function matches(tool: ToolSnapshot, re: RegExp): boolean {
   const normalizedName = tool.name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_.-]+/g, " ");
-  return re.test(normalizedName) || re.test(tool.description ?? "");
+  return re.test(tool.name) || re.test(normalizedName) || re.test(tool.description ?? "");
 }
 
 /**

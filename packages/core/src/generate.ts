@@ -31,7 +31,11 @@ function firstType(schema: JsonSchema): string | undefined {
 const MAX_BOUNDARY_LENGTH = 100_000;
 const MAX_SAMPLE_ITEMS = 100;
 
-function sampleString(schema: JsonSchema, name: string): string {
+interface SampleState {
+  capped: boolean;
+}
+
+function sampleString(schema: JsonSchema, name: string, state?: SampleState): string {
   if (typeof schema.default === "string") return schema.default;
   if (Array.isArray(schema.examples) && typeof schema.examples[0] === "string") return schema.examples[0];
   const format = schema.format;
@@ -42,6 +46,7 @@ function sampleString(schema: JsonSchema, name: string): string {
   if (format === "uuid") return "123e4567-e89b-12d3-a456-426614174000";
   let value = /id$/i.test(name) ? "1" : "example";
   const rawMin = typeof schema.minLength === "number" && Number.isFinite(schema.minLength) ? Math.max(0, Math.floor(schema.minLength)) : 0;
+  if (rawMin > MAX_BOUNDARY_LENGTH && state) state.capped = true;
   const min = Math.min(rawMin, MAX_BOUNDARY_LENGTH);
   if (value.length < min) value += "x".repeat(min - value.length);
   const max = typeof schema.maxLength === "number" && Number.isFinite(schema.maxLength) ? Math.max(0, Math.floor(schema.maxLength)) : Infinity;
@@ -51,39 +56,60 @@ function sampleString(schema: JsonSchema, name: string): string {
 
 function sampleNumber(schema: JsonSchema, integer: boolean): number {
   if (typeof schema.default === "number") return schema.default;
-  const hasMin = typeof schema.minimum === "number";
-  const hasExMin = typeof schema.exclusiveMinimum === "number";
-  const hasMax = typeof schema.maximum === "number";
-  const hasExMax = typeof schema.exclusiveMaximum === "number";
-  const lo = hasMin ? (schema.minimum as number) : hasExMin ? (schema.exclusiveMinimum as number) : undefined;
-  const hi = hasMax ? (schema.maximum as number) : hasExMax ? (schema.exclusiveMaximum as number) : undefined;
-  const roundUp = (n: number) => (integer ? Math.ceil(n) : n);
-  const roundDown = (n: number) => (integer ? Math.floor(n) : n);
-  if (lo !== undefined && hi !== undefined) {
-    if (hasMin && !hasExMin) return roundUp(lo);
-    if (hasExMin) {
-      const candidate = integer ? Math.floor(lo) + 1 : lo + 1;
-      const underHi = hasExMax ? candidate < hi : candidate <= hi;
-      if (underHi) return candidate;
-      const mid = (lo + hi) / 2;
-      return integer ? Math.ceil(mid) : mid;
-    }
+  const minVal = typeof schema.minimum === "number" ? (schema.minimum as number) : undefined;
+  const exMinVal = typeof schema.exclusiveMinimum === "number" ? (schema.exclusiveMinimum as number) : undefined;
+  const maxVal = typeof schema.maximum === "number" ? (schema.maximum as number) : undefined;
+  const exMaxVal = typeof schema.exclusiveMaximum === "number" ? (schema.exclusiveMaximum as number) : undefined;
+
+  // Combine inclusive and exclusive bounds into the strictest lower and upper constraints.
+  const lo =
+    minVal !== undefined && exMinVal !== undefined
+      ? exMinVal >= minVal
+        ? { value: exMinVal, exclusive: true }
+        : { value: minVal, exclusive: false }
+      : minVal !== undefined
+        ? { value: minVal, exclusive: false }
+        : exMinVal !== undefined
+          ? { value: exMinVal, exclusive: true }
+          : undefined;
+  const hi =
+    maxVal !== undefined && exMaxVal !== undefined
+      ? exMaxVal <= maxVal
+        ? { value: exMaxVal, exclusive: true }
+        : { value: maxVal, exclusive: false }
+      : maxVal !== undefined
+        ? { value: maxVal, exclusive: false }
+        : exMaxVal !== undefined
+          ? { value: exMaxVal, exclusive: true }
+          : undefined;
+
+  if (integer) {
+    const minInt = lo ? (lo.exclusive ? Math.floor(lo.value) + 1 : Math.ceil(lo.value)) : undefined;
+    const maxInt = hi ? (hi.exclusive ? Math.ceil(hi.value) - 1 : Math.floor(hi.value)) : undefined;
+    if (minInt !== undefined) return minInt;
+    if (maxInt !== undefined) return Math.min(maxInt, 1);
+    return 1;
   }
-  if (hasMin) return roundUp(schema.minimum as number);
-  if (hasExMin) return integer ? Math.floor(schema.exclusiveMinimum as number) + 1 : (schema.exclusiveMinimum as number) + 1;
-  if (hasMax) return Math.min(roundDown(schema.maximum as number), 1);
-  if (hasExMax) return Math.min(integer ? Math.ceil(schema.exclusiveMaximum as number) - 1 : (schema.exclusiveMaximum as number) - 1, 1);
+
+  if (lo && hi) {
+    const candidate = lo.exclusive ? Math.floor(lo.value) + 1 : lo.value;
+    const underHi = hi.exclusive ? candidate < hi.value : candidate <= hi.value;
+    if (underHi) return candidate;
+    return (lo.value + hi.value) / 2;
+  }
+  if (lo) return lo.exclusive ? lo.value + 1 : lo.value;
+  if (hi) return Math.min(hi.exclusive ? hi.value - 1 : hi.value, 1);
   return 1;
 }
 
-export function sampleValue(schema: JsonSchema | undefined, name = ""): unknown {
+function sampleValueInternal(schema: JsonSchema | undefined, name: string, state?: SampleState): unknown {
   if (!schema || typeof schema !== "object") return "example";
   if (Array.isArray(schema.enum) && schema.enum.length) return schema.enum[0];
   if (schema.const !== undefined) return schema.const;
   const type = firstType(schema) ?? (schema.properties ? "object" : schema.items ? "array" : "string");
   switch (type) {
     case "string":
-      return sampleString(schema, name);
+      return sampleString(schema, name, state);
     case "number":
       return sampleNumber(schema, false);
     case "integer":
@@ -93,8 +119,9 @@ export function sampleValue(schema: JsonSchema | undefined, name = ""): unknown 
     case "array": {
       const items = (schema.items && typeof schema.items === "object" && !Array.isArray(schema.items) ? schema.items : undefined) as JsonSchema | undefined;
       const rawMin = typeof schema.minItems === "number" && Number.isFinite(schema.minItems) ? Math.floor(schema.minItems) : 1;
+      if (rawMin > MAX_SAMPLE_ITEMS && state) state.capped = true;
       const count = Math.min(Math.max(1, rawMin), MAX_SAMPLE_ITEMS);
-      return Array.from({ length: count }, () => sampleValue(items, name));
+      return Array.from({ length: count }, () => sampleValueInternal(items, name, state));
     }
     case "object": {
       const props = (schema.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties) ? schema.properties : {}) as Record<
@@ -103,7 +130,7 @@ export function sampleValue(schema: JsonSchema | undefined, name = ""): unknown 
       >;
       const required = new Set(Array.isArray(schema.required) ? (schema.required as string[]) : []);
       const out: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(props)) if (required.has(k)) out[k] = sampleValue(v, k);
+      for (const [k, v] of Object.entries(props)) if (required.has(k)) out[k] = sampleValueInternal(v, k, state);
       return out;
     }
     case "null":
@@ -111,6 +138,10 @@ export function sampleValue(schema: JsonSchema | undefined, name = ""): unknown 
     default:
       return "example";
   }
+}
+
+export function sampleValue(schema: JsonSchema | undefined, name = ""): unknown {
+  return sampleValueInternal(schema, name);
 }
 
 /** A value of none of the types the property declares, or NO_WRONG_TYPE when it declares none or accepts them all. */
@@ -140,13 +171,19 @@ export function generateArguments(schema: JsonSchema | null | undefined, options
   const required = Array.isArray(schema?.required) ? (schema!.required as string[]).filter((r) => Object.hasOwn(props, r)) : [];
   const out: GeneratedArguments[] = [];
 
+  const minimalState: SampleState = { capped: false };
   const minimal: Record<string, unknown> = {};
-  for (const r of required) minimal[r] = sampleValue(props[r], r);
-  out.push({ kind: "valid-minimal", label: required.length ? "required parameters only" : "no parameters", args: minimal });
+  for (const r of required) minimal[r] = sampleValueInternal(props[r], r, minimalState);
+  if (!minimalState.capped) {
+    out.push({ kind: "valid-minimal", label: required.length ? "required parameters only" : "no parameters", args: minimal });
+  }
 
+  const fullState: SampleState = { capped: false };
   const full: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(props)) full[k] = sampleValue(v, k);
-  if (Object.keys(full).length > Object.keys(minimal).length) out.push({ kind: "valid-full", label: "all parameters", args: full });
+  for (const [k, v] of Object.entries(props)) full[k] = sampleValueInternal(v, k, fullState);
+  if (!fullState.capped && Object.keys(full).length > Object.keys(minimal).length) {
+    out.push({ kind: "valid-full", label: "all parameters", args: full });
+  }
 
   const boundary: GeneratedArguments[] = [];
   for (const [k, v] of Object.entries(props)) {
