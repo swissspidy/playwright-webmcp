@@ -107,6 +107,8 @@ export class ToolRegistry implements ToolSource {
   private mainNavigatedAt = Date.now();
   private nextGeneration = 0;
   private startPromise?: Promise<void>;
+  private cdpListenersAttached = false;
+  private acceptingEvents = false;
   private disposed = false;
   mainFrameId = "";
 
@@ -115,12 +117,20 @@ export class ToolRegistry implements ToolSource {
     private readonly options: RegistryOptions = {},
   ) {}
 
+  private detachCdp(): void {
+    this.acceptingEvents = false;
+    if (this.cdpCleanup.length) {
+      for (const off of this.cdpCleanup.splice(0)) off();
+      this.cdpListenersAttached = false;
+    }
+  }
+
   async start(): Promise<void> {
     if (this.disposed) throw new Error("ToolRegistry has been disposed");
     if (this.startPromise) return this.startPromise;
     this.startPromise = this.doStart().catch((err) => {
       this.startPromise = undefined;
-      for (const off of this.cdpCleanup.splice(0)) off();
+      this.detachCdp();
       this.frames.clear();
       this.tools.clear();
       this.loading.clear();
@@ -132,67 +142,77 @@ export class ToolRegistry implements ToolSource {
 
   private async doStart(): Promise<void> {
     const s = this.session;
-    const listen = (event: string, handler: (params: any) => void) => {
-      s.on(event, handler);
-      if (typeof s.off === "function") this.cdpCleanup.push(() => s.off!(event, handler));
-    };
-    listen("WebMCP.toolsAdded", (p) => {
-      for (const t of p.tools ?? []) {
-        this.tools.set(key(t.frameId, t.name), {
-          ...(t.toolId ? { toolId: t.toolId } : {}),
-          name: t.name,
-          description: t.description ?? "",
-          inputSchema: t.inputSchema,
-          outputSchema: t.outputSchema,
-          annotations: t.annotations,
-          frameId: t.frameId,
-        });
-      }
-      this.changed();
-    });
-    listen("WebMCP.toolsRemoved", (p) => {
-      for (const t of p.tools ?? []) {
-        const k = key(t.frameId, t.name);
-        // A removal for an older registration must not drop the newer one with the same name.
-        if (t.toolId && this.tools.get(k)?.toolId && this.tools.get(k)?.toolId !== t.toolId) continue;
-        this.tools.delete(k);
-      }
-      this.changed();
-    });
-    listen("WebMCP.toolResponded", (p) => this.onResponded(p));
-    listen("Page.frameAttached", (p) => {
-      if (!this.frames.has(p.frameId)) {
-        this.frames.set(p.frameId, { url: "about:blank", parentId: p.parentFrameId, generation: ++this.nextGeneration });
-      }
-    });
-    listen("Page.frameNavigated", (p) => {
-      this.onFrameNavigated(p.frame);
-      // A page restored from the back/forward cache fires no load event.
-      if (!p.frame.parentId && p.type === "BackForwardCacheRestore") for (const l of [...this.historyListeners]) l(p.frame.url + (p.frame.urlFragment ?? ""));
-    });
-    listen("Page.frameDetached", (p) => this.dropFrame(p.frameId));
-    // History API and fragment navigations: same document, same tools, new URL.
-    listen("Page.navigatedWithinDocument", (p) => {
-      const frame = this.frames.get(p.frameId);
-      if (!frame) return;
-      frame.url = p.url;
-      this.changed();
-      if (p.frameId === this.mainFrameId) for (const l of [...this.historyListeners]) l(p.url);
-    });
-    // A frame that is loading is about to replace its tools; settle() waits for it.
-    listen("Page.frameStartedLoading", (p) => {
-      this.loading.add(p.frameId);
-      this.changed();
-    });
-    listen("Page.frameStoppedLoading", (p) => {
-      this.loading.delete(p.frameId);
-      this.changed();
-    });
-    listen("Page.loadEventFired", () => {
-      for (const l of [...this.loadListeners]) l();
-    });
+    this.acceptingEvents = true;
+    if (!this.cdpListenersAttached) {
+      this.cdpListenersAttached = true;
+      const listen = (event: string, handler: (params: any) => void) => {
+        const guarded = (params: any) => {
+          if (!this.acceptingEvents || this.disposed) return;
+          handler(params);
+        };
+        s.on(event, guarded);
+        if (typeof s.off === "function") this.cdpCleanup.push(() => s.off!(event, guarded));
+      };
+      listen("WebMCP.toolsAdded", (p) => {
+        for (const t of p.tools ?? []) {
+          this.tools.set(key(t.frameId, t.name), {
+            ...(t.toolId ? { toolId: t.toolId } : {}),
+            name: t.name,
+            description: t.description ?? "",
+            inputSchema: t.inputSchema,
+            outputSchema: t.outputSchema,
+            annotations: t.annotations,
+            frameId: t.frameId,
+          });
+        }
+        this.changed();
+      });
+      listen("WebMCP.toolsRemoved", (p) => {
+        for (const t of p.tools ?? []) {
+          const k = key(t.frameId, t.name);
+          // A removal for an older registration must not drop the newer one with the same name.
+          if (t.toolId && this.tools.get(k)?.toolId && this.tools.get(k)?.toolId !== t.toolId) continue;
+          this.tools.delete(k);
+        }
+        this.changed();
+      });
+      listen("WebMCP.toolResponded", (p) => this.onResponded(p));
+      listen("Page.frameAttached", (p) => {
+        if (!this.frames.has(p.frameId)) {
+          this.frames.set(p.frameId, { url: "about:blank", parentId: p.parentFrameId, generation: ++this.nextGeneration });
+        }
+      });
+      listen("Page.frameNavigated", (p) => {
+        this.onFrameNavigated(p.frame);
+        // A page restored from the back/forward cache fires no load event.
+        if (!p.frame.parentId && p.type === "BackForwardCacheRestore") for (const l of [...this.historyListeners]) l(p.frame.url + (p.frame.urlFragment ?? ""));
+      });
+      listen("Page.frameDetached", (p) => this.dropFrame(p.frameId));
+      // History API and fragment navigations: same document, same tools, new URL.
+      listen("Page.navigatedWithinDocument", (p) => {
+        const frame = this.frames.get(p.frameId);
+        if (!frame) return;
+        frame.url = p.url;
+        this.changed();
+        if (p.frameId === this.mainFrameId) for (const l of [...this.historyListeners]) l(p.url);
+      });
+      // A frame that is loading is about to replace its tools; settle() waits for it.
+      listen("Page.frameStartedLoading", (p) => {
+        this.loading.add(p.frameId);
+        this.changed();
+      });
+      listen("Page.frameStoppedLoading", (p) => {
+        this.loading.delete(p.frameId);
+        this.changed();
+      });
+      listen("Page.loadEventFired", () => {
+        for (const l of [...this.loadListeners]) l();
+      });
+    }
     await s.send("Page.enable");
+    if (this.disposed) throw new Error("ToolRegistry has been disposed");
     const { frameTree } = await s.send("Page.getFrameTree");
+    if (this.disposed) throw new Error("ToolRegistry has been disposed");
     const visit = (node: any, parentId?: string) => {
       // Preserve a newer frameNavigated event that arrived between Page.enable and Page.getFrameTree.
       if (!this.frames.has(node.frame.id)) {
@@ -216,6 +236,7 @@ export class ToolRegistry implements ToolSource {
       }
       throw err;
     }
+    if (this.disposed) throw new Error("ToolRegistry has been disposed");
   }
 
   /** Detach CDP listeners (when supported) and cancel pending waits/invocations. */
@@ -223,7 +244,7 @@ export class ToolRegistry implements ToolSource {
     if (this.disposed) return;
     this.disposed = true;
     this.disposeController.abort();
-    for (const off of this.cdpCleanup.splice(0)) off();
+    this.detachCdp();
     for (const [id, p] of [...this.pending]) {
       this.forget(id);
       void this.session.send("WebMCP.cancelInvocation", { invocationId: id }).catch(() => {});
@@ -403,7 +424,9 @@ export class ToolRegistry implements ToolSource {
 
   /** Go back in the session history. Resolves false when there is no previous entry. */
   async back(timeoutMs = 30_000): Promise<boolean> {
+    if (this.disposed) throw new Error("ToolRegistry has been disposed");
     const { currentIndex, entries } = await this.session.send("Page.getNavigationHistory");
+    if (this.disposed) throw new Error("ToolRegistry has been disposed");
     const entry = entries?.[currentIndex - 1];
     if (!entry) return false;
     // The entry may be in the same document or in the back/forward cache, which fire no load event.
@@ -421,6 +444,7 @@ export class ToolRegistry implements ToolSource {
 
   /** Start waiting for the load event, then send the command; stop waiting if the command fails. */
   private async withLoadWait<T>(timeoutMs: number, command: () => Promise<T>, historyUrl?: string) {
+    if (this.disposed) throw new Error("ToolRegistry has been disposed");
     const loaded = this.waitForLoad(timeoutMs, historyUrl);
     // Observed right away, so a load timeout nobody awaits (the command failed) is no unhandled rejection.
     loaded.promise.catch(() => {});

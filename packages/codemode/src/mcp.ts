@@ -226,9 +226,11 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
       buffered = "";
       offChange();
       void (async () => {
-        while (inflight.size || pendingWrites.size) {
-          await Promise.allSettled([...inflight]);
-          await Promise.allSettled([...pendingWrites]);
+        while (inflight.size) await Promise.allSettled([...inflight]);
+        if (pendingWrites.size) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([Promise.allSettled([...pendingWrites]), new Promise<void>((r) => (timer = setTimeout(r, 500)))]);
+          clearTimeout(timer);
         }
         if (!useWriteCallback && outEvents.off) await new Promise((r) => setTimeout(r, 0));
         outEvents.off?.("error", onOutputClosed);

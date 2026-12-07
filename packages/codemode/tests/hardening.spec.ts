@@ -161,6 +161,29 @@ test.describe("ToolRegistry hardening", () => {
     expect(await call).toEqual({ status: "canceled" });
     expect(removed.length).toBeGreaterThan(0);
   });
+
+  test("disposed ToolRegistry rejects navigate(), reload(), and back() before sending CDP commands, and ignores late events without off()", async () => {
+    const s = new FakeSession();
+    let fail = true;
+    s.commands["WebMCP.enable"] = () => (fail ? new Error("transient") : {});
+    const r = new ToolRegistry(s, { firstToolWaitMs: 0 });
+    await expect(r.start()).rejects.toThrow("transient");
+    fail = false;
+    await r.start();
+    // Without session.off(), retry must not duplicate handlers.
+    expect(s.handlers.get("WebMCP.toolsAdded")).toHaveLength(1);
+
+    const beforeCount = s.sent.length;
+    r.dispose();
+    await expect(r.navigate("http://shop/next")).rejects.toThrow("ToolRegistry has been disposed");
+    await expect(r.reload()).rejects.toThrow("ToolRegistry has been disposed");
+    await expect(r.back()).rejects.toThrow("ToolRegistry has been disposed");
+    expect(s.sent.slice(beforeCount)).toEqual([]);
+
+    // Late CDP events after dispose() must not mutate state even when session.off is absent.
+    s.addTools({ name: "ghost" });
+    expect(r.list()).toEqual([]);
+  });
 });
 
 test.describe("ChromeTabSource hardening", () => {
