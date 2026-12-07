@@ -67,13 +67,12 @@ function executionScope(scope: ScopeLike | null | undefined): ScopeLike | null {
  * a `location` parameter, or a local `const location = ...` variable holding unrelated data.
  * When `allowAlias` is false (bare assignment target), local bindings are never treated as browser location.
  */
-function isLocation(node: Node, sourceCode: SourceCode, seen = new Set<string>(), allowAlias = true): boolean {
+function isLocation(node: Node, sourceCode: SourceCode, seen = new Set<object>(), allowAlias = true): boolean {
   const n = unwrap(node);
   if (n.type === "Identifier") {
-    if (seen.has(n.name)) return false;
     const variable = findVariable(n, sourceCode);
     if (variable && variable.defs.length > 0) {
-      if (!allowAlias) return false;
+      if (!allowAlias || seen.has(variable)) return false;
       // A local binding only refers to browser location if it aliases `window.location` / `document.location`
       // and is not reassigned before this use (or across a different function scope).
       if (variable.defs.length === 1) {
@@ -89,7 +88,7 @@ function isLocation(node: Node, sourceCode: SourceCode, seen = new Set<string>()
           return usePos === undefined || writePos === undefined || writePos < usePos;
         });
         if (!reassigned && def.type === "Variable" && def.node.type === "VariableDeclarator" && def.node.init) {
-          seen.add(n.name);
+          seen.add(variable);
           return isLocation(def.node.init as Node, sourceCode, seen, true);
         }
       }

@@ -1101,12 +1101,21 @@ test("navigation-consequential: local location variable, depth-aware helper trav
   tester.run("navigation-consequential", plugin.rules["navigation-consequential"], {
     valid: [
       `mc.registerTool({ ${base}, execute(args) { const location = args.address.trim(); return location.replace(/,/g, " "); } });`,
+      `mc.registerTool({ ${base}, execute() { let target = window.location; target = null; } });`,
       {
         code: `expose({ name: "go", description: "Navigate.", execute() { location.assign("/next"); } });`,
         settings: { webmcp: { definitions: [{ call: "expose", derived: ["annotations"] }] } },
       },
     ],
     invalid: [
+      // Shadowed local bindings named `location` aliasing `window.location` still resolve through distinct bindings.
+      {
+        code: `
+          const location = window.location;
+          mc.registerTool({ ${base}, execute() { const saved = location; { const location = saved; location.assign("/next"); } } });
+        `,
+        errors: 1,
+      },
       // Helper visited at depth 3 first, then directly at depth 0, must still explore its callees.
       {
         code: `
