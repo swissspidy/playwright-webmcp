@@ -156,15 +156,18 @@ export class CdpCollector {
     this.enabled = false;
     for (const off of this.cleanup.splice(0)) off();
     const err = new Error("CDP collector disabled");
-    for (const [, ticket] of [...this.tickets]) ticket.reject?.(err);
+    const unconfirmed = [...this.unconfirmed.values()].flatMap((set) => [...set]);
+    const active = new Set<Ticket>([...this.tickets.values(), ...unconfirmed]);
     this.tickets.clear();
     this.pending.clear();
     this.waiting.clear();
     this.unconfirmed.clear();
+    for (const ticket of unconfirmed) this.release(ticket);
     for (const [id, entry] of this.held) {
       this.held.delete(id);
       this.options.onCall?.({ ...entry.call, via: "agent" }, { ours: false });
     }
+    for (const ticket of active) ticket.reject?.(err);
     try {
       await this.session.send("WebMCP.disable");
     } catch {
@@ -228,6 +231,7 @@ export class CdpCollector {
     const tool = this.find(name, frameId);
     if (!tool) throw new Error(`CDP collector knows no tool named "${name}"`);
     signal?.throwIfAborted();
+    const deadline = Date.now() + timeoutMs;
     const ticket: Ticket = { name, via, confirmed: false };
     const queue = this.waiting.get(name) ?? [];
     queue.push(ticket);
@@ -235,13 +239,37 @@ export class CdpCollector {
     const inFlightUnconfirmed = this.unconfirmed.get(name) ?? new Set();
     inFlightUnconfirmed.add(ticket);
     this.unconfirmed.set(name, inFlightUnconfirmed);
+    const sent = this.session.send("WebMCP.invokeTool", { frameId: tool.frameId, toolName: name, input });
     let invocationId: string;
     debug("invoke ->", name, tool.frameId, JSON.stringify(input));
     try {
-      ({ invocationId } = await this.session.send("WebMCP.invokeTool", { frameId: tool.frameId, toolName: name, input }));
+      ({ invocationId } = await new Promise<{ invocationId: string }>((resolve, reject) => {
+        let done = false;
+        const finish = (fn: () => void) => {
+          if (done) return;
+          done = true;
+          clearTimeout(sendTimer);
+          ticket.reject = undefined;
+          fn();
+        };
+        const sendTimer = setTimeout(() => {
+          finish(() => reject(new Error(`Tool "${name}" did not respond within ${timeoutMs} ms`)));
+        }, timeoutMs);
+        ticket.reject = (err) => finish(() => reject(err));
+        sent.then(
+          (res) => finish(() => resolve(res)),
+          (err) => finish(() => reject(err)),
+        );
+      }));
       debug("invoke <-", name, invocationId, ticket.outcome ? "already responded" : ticket.invocationId ? "claimed" : "awaiting events");
     } catch (err) {
       debug("invoke failed", name, String((err as Error)?.message));
+      void sent.then(
+        (res) => {
+          if (res?.invocationId) void this.cancelInvocation(res.invocationId);
+        },
+        () => {},
+      );
       this.dropUnconfirmed(ticket);
       this.unqueue(ticket);
       this.release(ticket);
@@ -318,11 +346,14 @@ export class CdpCollector {
       this.tickets.set(invocationId, ticket);
     }
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (this.tickets.get(invocationId) === ticket) this.tickets.delete(invocationId);
-        this.pending.delete(invocationId);
-        reject(new Error(`Tool "${name}" did not respond within ${timeoutMs} ms`));
-      }, timeoutMs);
+      const timer = setTimeout(
+        () => {
+          if (this.tickets.get(invocationId) === ticket) this.tickets.delete(invocationId);
+          this.pending.delete(invocationId);
+          reject(new Error(`Tool "${name}" did not respond within ${timeoutMs} ms`));
+        },
+        Math.max(0, deadline - Date.now()),
+      );
       ticket.resolve = (outcome) => {
         clearTimeout(timer);
         resolve(settled(outcome));

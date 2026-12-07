@@ -106,6 +106,61 @@ test.describe("CdpCollector hardening", () => {
     await expect(pending).rejects.toThrow("CDP collector disabled");
     expect(session.removed).toHaveLength(4);
   });
+
+  test("stalled WebMCP.invokeTool times out, flushes parked completions as agent, and cancels late replies", async () => {
+    const calls: Array<{ call: RecordedCall; ours: boolean }> = [];
+    const canceled: string[] = [];
+    const session = new ScriptedSession();
+    let resolveLate!: (v: { invocationId: string }) => void;
+    session.onSend = async (method, params) => {
+      if (method === "WebMCP.invokeTool") {
+        return new Promise((resolve) => {
+          resolveLate = resolve;
+        });
+      }
+      if (method === "WebMCP.cancelInvocation") {
+        canceled.push(String(params?.invocationId));
+        return {};
+      }
+      return undefined;
+    };
+    const collector = new CdpCollector(session, { onCall: (call, meta) => calls.push({ call, ours: meta.ours }) });
+    await collector.enable();
+    session.emit("WebMCP.toolsAdded", { tools: [{ name: "search", description: "", frameId: "F1" }] });
+
+    const pending = collector.invoke("search", { q: "stalled" }, undefined, 60, "fixture");
+    await new Promise((r) => setTimeout(r, 0));
+
+    // One call claims the waiting ticket provisionally; a second external call completes unticketed and is parked in `held`.
+    session.emit("WebMCP.toolInvoked", { toolName: "search", frameId: "F1", invocationId: "ext-1", input: '{"q":"ext1"}' });
+    session.emit("WebMCP.toolResponded", { invocationId: "ext-1", status: "Completed", output: { ext: 1 } });
+    session.emit("WebMCP.toolInvoked", { toolName: "search", frameId: "F1", invocationId: "ext-2", input: '{"q":"ext2"}' });
+    session.emit("WebMCP.toolResponded", { invocationId: "ext-2", status: "Completed", output: { ext: 2 } });
+
+    await expect(pending).rejects.toThrow('Tool "search" did not respond within 60 ms');
+    expect(calls.map((c) => [c.call.args.q, c.call.via, c.ours])).toEqual([
+      ["ext1", "agent", false],
+      ["ext2", "agent", false],
+    ]);
+
+    // A late command reply after timeout triggers cancelInvocation.
+    resolveLate({ invocationId: "inv-late" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(canceled).toEqual(["inv-late"]);
+  });
+
+  test("disable() rejects an invoke() whose WebMCP.invokeTool command has not replied yet", async () => {
+    const session = new ScriptedSession();
+    session.onSend = async (method) => (method === "WebMCP.invokeTool" ? new Promise(() => {}) : undefined);
+    const collector = new CdpCollector(session);
+    await collector.enable();
+    session.emit("WebMCP.toolsAdded", { tools: [{ name: "hang", description: "", frameId: "F1" }] });
+
+    const pending = collector.invoke("hang", {}, undefined, 5000);
+    await new Promise((r) => setTimeout(r, 0));
+    await collector.disable();
+    await expect(pending).rejects.toThrow("CDP collector disabled");
+  });
 });
 
 test.describe("SPA navigation, mocks, canonical dedup, and contract polling", () => {
