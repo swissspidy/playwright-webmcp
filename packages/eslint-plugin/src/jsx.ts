@@ -6,7 +6,7 @@
  */
 import type * as ESTree from "estree";
 import type { DeclarativeField, DeclarativeInfo, JsonSchema, ToolDefinitionLike } from "@swissspidy/webmcp-lint";
-import { DYNAMIC, staticValue, type Resolver } from "./extract.js";
+import { DYNAMIC, staticValue, unwrap, type Resolver } from "./extract.js";
 
 // ESTree has no JSX node types; these are the parts read here (espree, @typescript-eslint and oxc agree on them).
 export interface JSXIdentifierNode {
@@ -21,7 +21,7 @@ export interface JSXAttributeNode {
 export interface JSXOpeningElementNode {
   type: "JSXOpeningElement";
   name: JSXIdentifierNode | { type: string };
-  attributes: Array<JSXAttributeNode | { type: "JSXSpreadAttribute" }>;
+  attributes: Array<JSXAttributeNode | { type: "JSXSpreadAttribute"; argument?: ESTree.Node }>;
 }
 export interface JSXElementNode {
   type: "JSXElement";
@@ -83,40 +83,65 @@ function hasSpread(el: JSXOpeningElementNode): boolean {
   return el.attributes.some((a) => a.type === "JSXSpreadAttribute");
 }
 
-/** Whether a spread comes after the last time the attribute is written (or it is not written): the spread's value then wins. */
-function spreadMaySet(el: JSXOpeningElementNode, name: string): boolean {
+/** Whether a spread comes after the last time the attribute is written (or it is not written) and may supply it. */
+function spreadMaySet(el: JSXOpeningElementNode, name: string, resolve: Resolver): boolean {
+  const target = name.toLowerCase();
   let written = -1;
   el.attributes.forEach((a, i) => {
-    if (a.type === "JSXAttribute" && attributeName(a) === name.toLowerCase()) written = i;
+    if (a.type === "JSXAttribute" && attributeName(a) === target) written = i;
   });
-  return el.attributes.some((a, i) => a.type === "JSXSpreadAttribute" && i > written);
+  return el.attributes.some((a, i) => {
+    if (a.type !== "JSXSpreadAttribute" || i <= written) return false;
+    if (!a.argument) return true;
+    const resolved = unwrap(resolve(a.argument));
+    if (resolved.type !== "ObjectExpression") return true;
+    for (const prop of resolved.properties) {
+      if (prop.type !== "Property" || prop.computed) return true;
+      const key =
+        prop.key.type === "Identifier" ? prop.key.name : prop.key.type === "Literal" && typeof prop.key.value === "string" ? prop.key.value : undefined;
+      if (!key || key.toLowerCase() === target) return true;
+    }
+    return false;
+  });
 }
 
-/** JSX elements inside a node, in document order, not descending into nested forms. */
-export function* elementsWithin(node: unknown, seen = new Set<unknown>()): Generator<JSXElementNode> {
+const CONDITIONAL_NODES = new Set(["ConditionalExpression", "LogicalExpression", "IfStatement", "SwitchStatement", "SwitchCase"]);
+
+function* elementsWithContext(node: unknown, conditional = false, seen = new Set<unknown>()): Generator<{ el: JSXElementNode; conditional: boolean }> {
   if (!node || typeof node !== "object" || seen.has(node)) return;
   seen.add(node);
   if (Array.isArray(node)) {
-    for (const item of node) yield* elementsWithin(item, seen);
+    for (const item of node) yield* elementsWithContext(item, conditional, seen);
     return;
   }
   const record = node as Record<string, unknown>;
   if (record.type === "JSXElement") {
     const el = record as unknown as JSXElementNode;
-    yield el;
+    yield { el, conditional };
     if (tagName(el) === "form") return;
-    yield* elementsWithin(el.children, seen);
+    yield* elementsWithContext(el.children, conditional, seen);
     return;
   }
+  const nextConditional = conditional || (typeof record.type === "string" && CONDITIONAL_NODES.has(record.type));
   for (const [key, value] of Object.entries(record)) {
     if (key === "parent" || key === "loc" || key === "range") continue;
-    if (value && typeof value === "object") yield* elementsWithin(value, seen);
+    if (value && typeof value === "object") yield* elementsWithContext(value, nextConditional, seen);
   }
+}
+
+/** JSX elements inside a node, in document order, not descending into nested forms. */
+export function* elementsWithin(node: unknown, seen = new Set<unknown>()): Generator<JSXElementNode> {
+  for (const { el } of elementsWithContext(node, false, seen)) yield el;
 }
 
 const SKIPPED_TYPES = new Set(["submit", "button", "reset", "hidden", "image"]);
 
 type StaticText = string | typeof DYNAMIC | undefined;
+
+function isComponentElement(el: JSXElementNode): boolean {
+  const name = tagName(el);
+  return !name || /^[A-Z]/.test(name);
+}
 
 /**
  * The text inside a JSX element, nested elements and fragments included,
@@ -148,10 +173,9 @@ function staticText(children: unknown[], resolve: Resolver): StaticText {
         visit(child.children);
       } else if (child.type === "JSXElement") {
         const el = child as unknown as JSXElementNode;
-        const name = tagName(el);
         // Capitalized/member components (e.g. <Trans>...</Trans>, <ShortText>...</ShortText>)
         // may transform or ignore their children at runtime, so treat their output as dynamic.
-        if (!name || /^[A-Z]/.test(name)) {
+        if (isComponentElement(el)) {
           isDynamic = true;
         } else if (Array.isArray(el.children)) {
           visit(el.children);
@@ -163,6 +187,10 @@ function staticText(children: unknown[], resolve: Resolver): StaticText {
   const text = parts.join("").replace(/\s+/g, " ").trim();
   if (isDynamic) return DYNAMIC;
   return text || undefined;
+}
+
+function elementText(el: JSXElementNode, resolve: Resolver): StaticText {
+  return isComponentElement(el) ? DYNAMIC : staticText(el.children, resolve);
 }
 
 /** Extract a declarative tool from a `<form toolname>` element, or undefined when it is not one. */
@@ -179,7 +207,7 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
   const dynamic = new Set<string>();
   // A spread on the form may supply a missing or empty description, unless an attribute written after it overrides it.
   // Keep non-empty literal descriptions linted (e.g. for description-injection) even when a trailing spread is present.
-  if (description === DYNAMIC || (!(typeof description === "string" && description.trim()) && spreadMaySet(opening, "tooldescription"))) {
+  if (description === DYNAMIC || (!(typeof description === "string" && description.trim()) && spreadMaySet(opening, "tooldescription", resolve))) {
     dynamic.add("description");
   }
   const properties: Record<string, JsonSchema> = {};
@@ -195,31 +223,31 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
   let root = el as JSXElementNode & { parent?: { type?: string } };
   while (root.parent?.type === "JSXElement" || root.parent?.type === "JSXFragment") root = root.parent as typeof root;
   if (root !== el) {
-    for (const outer of elementsWithin((root as { children?: unknown[] }).children ?? [])) {
+    for (const { el: outer, conditional } of elementsWithContext((root as { children?: unknown[] }).children ?? [])) {
       const outerId = attribute(outer.openingElement, "id", resolve);
       if (typeof outerId === "string") {
-        const text = staticText(outer.children, resolve);
+        const text = conditional ? DYNAMIC : elementText(outer, resolve);
         if (text !== undefined) textById.set(outerId, text);
       }
       if (tagName(outer) !== "label") continue;
       const htmlFor = attribute(outer.openingElement, "htmlFor", resolve) ?? attribute(outer.openingElement, "for", resolve);
       if (typeof htmlFor !== "string") continue;
       labelledIds.add(htmlFor);
-      const text = staticText(outer.children, resolve);
+      const text = conditional ? DYNAMIC : staticText(outer.children, resolve);
       if (text !== undefined) labelTexts.set(htmlFor, text);
     }
   }
 
   // Then the form's own: <label htmlFor="id">, fields wrapped in <label>, and anything with an id.
-  for (const child of elementsWithin(el.children)) {
+  for (const { el: child, conditional } of elementsWithContext(el.children)) {
     const childId = attribute(child.openingElement, "id", resolve);
     if (typeof childId === "string") {
-      const text = staticText(child.children, resolve);
+      const text = conditional ? DYNAMIC : elementText(child, resolve);
       if (text !== undefined) textById.set(childId, text);
     }
     if (tagName(child) !== "label") continue;
     const htmlFor = attribute(child.openingElement, "htmlFor", resolve) ?? attribute(child.openingElement, "for", resolve);
-    const text = staticText(child.children, resolve);
+    const text = conditional ? DYNAMIC : staticText(child.children, resolve);
     if (typeof htmlFor === "string") {
       labelledIds.add(htmlFor);
       if (text !== undefined) labelTexts.set(htmlFor, text);

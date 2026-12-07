@@ -1035,12 +1035,17 @@ test("JSX forms: dynamic label text, external aria-labelledby, wrapping radio la
       },
     ],
   });
-  // A trailing spread overrides an earlier empty tooldescription, but must not silence injection findings on a non-empty literal.
+  // A trailing spread overrides an earlier empty tooldescription only when it may set tooldescription,
+  // and never silences injection findings on a non-empty literal.
   jsxTester.run("declarative-description", plugin.rules["declarative-description"], {
     valid: [`const C = (props) => <form toolname="search" tooldescription="" {...props}><input name="q" aria-label="Query" /></form>;`],
     invalid: [
       {
         code: `const C = (props) => <form toolname="search" {...props} tooldescription=""><input name="q" aria-label="Query" /></form>;`,
+        errors: 1,
+      },
+      {
+        code: `const C = () => <form toolname="search" tooldescription="" {...{ className: "search" }}><input name="q" aria-label="Query" /></form>;`,
         errors: 1,
       },
     ],
@@ -1053,6 +1058,15 @@ test("JSX forms: dynamic label text, external aria-labelledby, wrapping radio la
         errors: 1,
       },
     ],
+  });
+  // Conditional ID targets and custom component ID targets are dynamic and must not trigger false length warnings.
+  const long = "x".repeat(160);
+  jsxTester.run("param-description-length", plugin.rules["param-description-length"], {
+    valid: [
+      `const C = ({ showExtra }) => <div><span id="hint">Short</span>{showExtra && <span id="hint">${long}</span>}<form toolname="search" tooldescription="Search the catalogue"><input name="q" aria-labelledby="hint" /></form></div>;`,
+      `const C = () => <div><ShortText id="hint">${long}</ShortText><form toolname="search" tooldescription="Search the catalogue"><input name="q" aria-labelledby="hint" /></form></div>;`,
+    ],
+    invalid: [],
   });
 });
 
