@@ -177,8 +177,11 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
   const fields: DeclarativeField[] = [];
   const fieldNodes = new Map<string, JSXOpeningElementNode>();
   const dynamic = new Set<string>();
-  // A spread on the form may carry the description, unless an attribute written after it overrides it.
-  if (description === DYNAMIC || spreadMaySet(opening, "tooldescription")) dynamic.add("description");
+  // A spread on the form may supply a missing or empty description, unless an attribute written after it overrides it.
+  // Keep non-empty literal descriptions linted (e.g. for description-injection) even when a trailing spread is present.
+  if (description === DYNAMIC || (!(typeof description === "string" && description.trim()) && spreadMaySet(opening, "tooldescription"))) {
+    dynamic.add("description");
+  }
   const properties: Record<string, JsonSchema> = {};
   const required: string[] = [];
   const labelledIds = new Set<string>();
