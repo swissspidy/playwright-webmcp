@@ -29,7 +29,7 @@ function firstType(schema: JsonSchema): string | undefined {
 
 /** Longest string/array a sample or boundary case builds; larger bounds are capped or skipped. */
 const MAX_BOUNDARY_LENGTH = 100_000;
-const MAX_SAMPLE_ITEMS = 100;
+const MAX_SAMPLE_ITEMS = 1_000;
 
 interface SampleState {
   capped: boolean;

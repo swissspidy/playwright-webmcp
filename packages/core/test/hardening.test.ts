@@ -277,7 +277,7 @@ test("generateArguments avoids schema-invalid boundaries and respects exclusive/
 
   // Huge bounds stay capped and fast.
   assert.equal((sampleValue({ type: "string", minLength: 1e9 }) as string).length, 100_000);
-  assert.equal((sampleValue({ type: "array", minItems: 1e9, items: { type: "string" } }) as unknown[]).length, 100);
+  assert.equal((sampleValue({ type: "array", minItems: 1e9, items: { type: "string" } }) as unknown[]).length, 1_000);
 });
 
 test("toPlaywrightTest preserves chronological order of direct calls around promptApi.run()", () => {
@@ -342,10 +342,17 @@ test("review fixes: bounded optional backtracking, combined bounds, capped valid
   const bounded = sampleValue({ type: "number", minimum: 0, exclusiveMinimum: -1, maximum: 2, exclusiveMaximum: 1 }) as number;
   assert.ok(bounded >= 0 && bounded > -1 && bounded <= 2 && bounded < 1);
 
-  // Capped minItems/minLength samples are not mislabeled as valid-minimal.
+  // Realistic minItems within the cap generates valid-minimal; OOM-capped bounds are not mislabeled as valid-minimal.
+  const realistic = generateArguments({
+    type: "object",
+    properties: { items: { type: "array", items: { type: "string" }, minItems: 200 } },
+    required: ["items"],
+  });
+  assert.equal((realistic.find((c) => c.kind === "valid-minimal")?.args.items as unknown[])?.length, 200);
+
   const capped = generateArguments({
     type: "object",
-    properties: { items: { type: "array", items: { type: "string" }, minItems: 101 } },
+    properties: { items: { type: "array", items: { type: "string" }, minItems: 1001 } },
     required: ["items"],
   });
   assert.ok(!capped.some((c) => c.kind === "valid-minimal" || c.kind === "valid-full"));
