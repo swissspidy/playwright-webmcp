@@ -77,14 +77,18 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
   const input = options.input ?? (globalThis as any).process.stdin;
   const output = options.output ?? (globalThis as any).process.stdout;
   let outputClosed = false;
-  const onOutputClosed = () => {
-    outputClosed = true;
-  };
   const outEvents = output as {
     on?: (e: string, l: () => void) => void;
     off?: (e: string, l: () => void) => void;
     destroyed?: boolean;
     writableEnded?: boolean;
+    _write?: unknown;
+  };
+  const pendingWrites = new Set<Promise<void>>();
+  const pendingWriteResolvers = new Set<() => void>();
+  const onOutputClosed = () => {
+    outputClosed = true;
+    for (const done of [...pendingWriteResolvers]) done();
   };
   outEvents.on?.("error", onOutputClosed);
   outEvents.on?.("close", onOutputClosed);
@@ -93,10 +97,29 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
       outputClosed = true;
       return;
     }
+    const line = JSON.stringify(msg) + "\n";
+    let done: (() => void) | undefined;
     try {
-      output.write(JSON.stringify(msg) + "\n");
+      if (typeof outEvents._write === "function") {
+        const wp: Promise<void> = new Promise<void>((res) => {
+          const finish = () => {
+            pendingWriteResolvers.delete(finish);
+            res();
+          };
+          done = finish;
+          pendingWriteResolvers.add(finish);
+        }).finally(() => pendingWrites.delete(wp));
+        pendingWrites.add(wp);
+        (output.write as (chunk: string, cb: (err?: Error | null) => void) => unknown)(line, (err) => {
+          if (err) outputClosed = true;
+          done?.();
+        });
+      } else {
+        output.write(line);
+      }
     } catch {
       outputClosed = true;
+      done?.();
     }
   };
   const inflight = new Set<Promise<unknown>>();
@@ -202,11 +225,15 @@ export function createMcpServer(codeMode: CodeMode, options: McpServerOptions = 
       if (buffered) onLine(buffered.endsWith("\r") ? buffered.slice(0, -1) : buffered);
       buffered = "";
       offChange();
-      void Promise.allSettled(inflight).finally(() => {
+      void (async () => {
+        while (inflight.size || pendingWrites.size) {
+          await Promise.allSettled([...inflight]);
+          await Promise.allSettled([...pendingWrites]);
+        }
         outEvents.off?.("error", onOutputClosed);
         outEvents.off?.("close", onOutputClosed);
         resolve();
-      });
+      })();
     };
     input.on("end", close);
     input.on("close", close);
