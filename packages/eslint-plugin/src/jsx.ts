@@ -42,7 +42,7 @@ export interface ExtractedForm {
   dynamic: Set<string>;
 }
 
-function tagName(el: JSXElementNode): string | undefined {
+export function tagName(el: JSXElementNode): string | undefined {
   const name = el.openingElement.name;
   return name.type === "JSXIdentifier" ? (name as JSXIdentifierNode).name : undefined;
 }
@@ -51,20 +51,27 @@ function attributeName(attr: JSXAttributeNode): string {
   return attr.name.type === "JSXIdentifier" ? attr.name.name.toLowerCase() : `${attr.name.namespace.name}:${attr.name.name.name}`.toLowerCase();
 }
 
-/** Attribute value as static data: `true` for a bare attribute, DYNAMIC when computed, undefined when absent. */
-function attribute(el: JSXOpeningElementNode, name: string, resolve: Resolver): unknown {
+/** First JSXAttribute matching `name` (case-insensitive, preserving XML namespaces), or undefined. */
+export function attributeNode(el: JSXOpeningElementNode, name: string): JSXAttributeNode | undefined {
+  const target = name.toLowerCase();
   for (const attr of el.attributes) {
-    if (attr.type !== "JSXAttribute" || attributeName(attr) !== name.toLowerCase()) continue;
-    if (attr.value === null) return true;
-    if (attr.value.type === "Literal") return attr.value.value;
-    if (attr.value.type === "JSXExpressionContainer") {
-      const expression = attr.value.expression;
-      if (expression.type === "JSXEmptyExpression") return undefined;
-      return staticValue(expression as ESTree.Node, resolve);
-    }
-    return DYNAMIC;
+    if (attr.type === "JSXAttribute" && attributeName(attr) === target) return attr;
   }
   return undefined;
+}
+
+/** Attribute value as static data: `true` for a bare attribute, DYNAMIC when computed, undefined when absent. */
+function attribute(el: JSXOpeningElementNode, name: string, resolve: Resolver): unknown {
+  const attr = attributeNode(el, name);
+  if (!attr) return undefined;
+  if (attr.value === null) return true;
+  if (attr.value.type === "Literal") return attr.value.value;
+  if (attr.value.type === "JSXExpressionContainer") {
+    const expression = attr.value.expression;
+    if (expression.type === "JSXEmptyExpression") return undefined;
+    return staticValue(expression as ESTree.Node, resolve);
+  }
+  return DYNAMIC;
 }
 
 /** Whether a boolean-ish attribute was written with a static value: bare, or any string. */
@@ -109,23 +116,52 @@ export function* elementsWithin(node: unknown, seen = new Set<unknown>()): Gener
 
 const SKIPPED_TYPES = new Set(["submit", "button", "reset", "hidden", "image"]);
 
+type StaticText = string | typeof DYNAMIC | undefined;
+
 /**
- * The literal text inside a JSX element, nested elements included, collapsed
- * like the browser's `textContent` would be; undefined when there is none.
- * Expressions contribute nothing, so text a component renders at runtime is
- * not guessed at.
+ * The text inside a JSX element, nested elements and fragments included,
+ * collapsed like the browser's `textContent`. Returns `DYNAMIC` when any
+ * runtime expression or custom component contributes non-static text (e.g.
+ * `<label>{t("email")}</label>`), or undefined when there is no text.
  */
-function staticText(children: unknown[]): string | undefined {
+function staticText(children: unknown[], resolve: Resolver): StaticText {
   const parts: string[] = [];
+  let isDynamic = false;
   const visit = (nodes: unknown[]) => {
-    for (const child of nodes as Array<{ type?: string; value?: unknown; children?: unknown[] } | null>) {
+    for (const child of nodes as Array<{
+      type?: string;
+      value?: unknown;
+      expression?: unknown;
+      openingElement?: JSXOpeningElementNode;
+      children?: unknown[];
+    } | null>) {
       if (!child) continue;
-      if (child.type === "JSXText" && typeof child.value === "string") parts.push(child.value);
-      else if (child.type === "JSXElement" && Array.isArray(child.children)) visit(child.children);
+      if (child.type === "JSXText" && typeof child.value === "string") {
+        parts.push(child.value);
+      } else if (child.type === "JSXExpressionContainer") {
+        const expr = child.expression as { type?: string } | undefined;
+        if (!expr || expr.type === "JSXEmptyExpression") continue;
+        const val = staticValue(expr as ESTree.Node, resolve);
+        if (val === DYNAMIC) isDynamic = true;
+        else if (typeof val === "string" || typeof val === "number") parts.push(String(val));
+      } else if (child.type === "JSXFragment" && Array.isArray(child.children)) {
+        visit(child.children);
+      } else if (child.type === "JSXElement") {
+        const el = child as unknown as JSXElementNode;
+        const name = tagName(el);
+        // Capitalized component (e.g. <Trans /> / <FormattedMessage />) renders text at runtime.
+        if (!name || /^[A-Z]/.test(name)) {
+          if (Array.isArray(el.children) && el.children.length > 0) visit(el.children);
+          else isDynamic = true;
+        } else if (Array.isArray(el.children)) {
+          visit(el.children);
+        }
+      }
     }
   };
   visit(children);
   const text = parts.join(" ").replace(/\s+/g, " ").trim();
+  if (isDynamic) return DYNAMIC;
   return text || undefined;
 }
 
@@ -142,28 +178,32 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
   const fieldNodes = new Map<string, JSXOpeningElementNode>();
   const dynamic = new Set<string>();
   // A spread on the form may carry the description, unless an attribute written after it overrides it.
-  if (description === DYNAMIC || (description === undefined && spreadMaySet(opening, "tooldescription"))) dynamic.add("description");
+  if (description === DYNAMIC || spreadMaySet(opening, "tooldescription")) dynamic.add("description");
   const properties: Record<string, JsonSchema> = {};
   const required: string[] = [];
   const labelledIds = new Set<string>();
-  const labelledNames = new Set<string>();
-  const labelTexts = new Map<string, string>();
-  const wrappingLabelTexts = new Map<string, string>();
-  // Static text by element id, for aria-labelledby.
-  const textById = new Map<string, string>();
+  const labelTexts = new Map<string, StaticText>();
+  const wrappingLabels = new Map<JSXElementNode, StaticText>();
+  // Static or dynamic text by element id, for aria-labelledby.
+  const textById = new Map<string, StaticText>();
 
-  // A <label htmlFor> does not have to sit inside the form; the browser looks through the whole
-  // document, so look through the whole JSX tree the form is written in.
+  // A <label htmlFor> or aria-labelledby target does not have to sit inside the form; the browser
+  // looks through the whole document, so look through the whole JSX tree the form is written in.
   let root = el as JSXElementNode & { parent?: { type?: string } };
   while (root.parent?.type === "JSXElement" || root.parent?.type === "JSXFragment") root = root.parent as typeof root;
   if (root !== el) {
     for (const outer of elementsWithin((root as { children?: unknown[] }).children ?? [])) {
+      const outerId = attribute(outer.openingElement, "id", resolve);
+      if (typeof outerId === "string") {
+        const text = staticText(outer.children, resolve);
+        if (text !== undefined) textById.set(outerId, text);
+      }
       if (tagName(outer) !== "label") continue;
       const htmlFor = attribute(outer.openingElement, "htmlFor", resolve) ?? attribute(outer.openingElement, "for", resolve);
       if (typeof htmlFor !== "string") continue;
       labelledIds.add(htmlFor);
-      const text = staticText(outer.children);
-      if (text) labelTexts.set(htmlFor, text);
+      const text = staticText(outer.children, resolve);
+      if (text !== undefined) labelTexts.set(htmlFor, text);
     }
   }
 
@@ -171,21 +211,20 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
   for (const child of elementsWithin(el.children)) {
     const childId = attribute(child.openingElement, "id", resolve);
     if (typeof childId === "string") {
-      const text = staticText(child.children);
-      if (text) textById.set(childId, text);
+      const text = staticText(child.children, resolve);
+      if (text !== undefined) textById.set(childId, text);
     }
     if (tagName(child) !== "label") continue;
     const htmlFor = attribute(child.openingElement, "htmlFor", resolve) ?? attribute(child.openingElement, "for", resolve);
-    const text = staticText(child.children);
+    const text = staticText(child.children, resolve);
     if (typeof htmlFor === "string") {
       labelledIds.add(htmlFor);
-      if (text) labelTexts.set(htmlFor, text);
+      if (text !== undefined) labelTexts.set(htmlFor, text);
     }
     for (const inner of elementsWithin(child.children)) {
-      const innerName = attribute(inner.openingElement, "name", resolve);
-      if (typeof innerName === "string") {
-        labelledNames.add(innerName);
-        if (text) wrappingLabelTexts.set(innerName, text);
+      const innerTag = tagName(inner);
+      if (innerTag === "input" || innerTag === "select" || innerTag === "textarea") {
+        wrappingLabels.set(inner, text);
       }
     }
   }
@@ -211,26 +250,32 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
     if (hasSpread(child.openingElement) || paramDescriptionValue === DYNAMIC || ariaLabel === DYNAMIC || ariaLabelledBy === DYNAMIC) {
       dynamic.add(`/properties/${fieldName}`);
     }
-    const labelledByText =
-      typeof ariaLabelledBy === "string"
-        ? ariaLabelledBy
-            .split(/\s+/)
-            .map((ref) => textById.get(ref))
-            .filter((t): t is string => Boolean(t))
-            .join(" ") || undefined
-        : undefined;
-    const labelText = typeof ariaLabel === "string" ? ariaLabel : (labelledByText ?? (typeof id === "string" ? labelTexts.get(id) : undefined));
+    let labelledByText: StaticText;
+    if (typeof ariaLabelledBy === "string" && ariaLabelledBy.trim()) {
+      const refs = ariaLabelledBy.trim().split(/\s+/);
+      const resolved = refs.map((ref) => textById.get(ref));
+      if (resolved.some((t) => t === DYNAMIC)) {
+        labelledByText = DYNAMIC;
+      } else {
+        labelledByText = resolved.filter((t): t is string => typeof t === "string" && t.length > 0).join(" ") || undefined;
+      }
+    }
+    const forLabelText = typeof id === "string" ? labelTexts.get(id) : undefined;
+    const wrapLabelText = wrappingLabels.get(child);
+    const labelText: StaticText = typeof ariaLabel === "string" ? ariaLabel : (labelledByText ?? forLabelText);
     // An empty aria-label labels nothing, as in the browser.
     const hasLabel = Boolean(
       (typeof ariaLabel === "string" && ariaLabel) ||
       (typeof ariaLabelledBy === "string" && ariaLabelledBy) ||
       (typeof id === "string" && labelledIds.has(id)) ||
-      labelledNames.has(fieldName),
+      wrappingLabels.has(child),
     );
     // A boolean attribute is present whatever its value, as in HTML (`required="false"` still requires).
     const isRequired = isPresent(requiredValue) || requiredValue === DYNAMIC;
     // The browser uses the label's text as the description when toolparamdescription is absent.
-    const description = paramDescription ?? labelText ?? (labelledNames.has(fieldName) ? wrappingLabelTexts.get(fieldName) : undefined);
+    const derivedDescription: StaticText = paramDescription ?? labelText ?? wrapLabelText;
+    if (derivedDescription === DYNAMIC) dynamic.add(`/properties/${fieldName}/description`);
+    const fieldDescription = typeof derivedDescription === "string" ? derivedDescription : undefined;
     // The radios of a group are one parameter, reported once: labelled when every option is, described
     // when any option is. Other controls that share a name stay separate fields, so that a password
     // input is still seen next to a text input of the same name.
@@ -238,7 +283,7 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
     if (group) {
       group.hasLabel &&= hasLabel;
       group.paramDescription ??= paramDescription;
-      if (description && !properties[fieldName].description) properties[fieldName].description = description;
+      if (fieldDescription && !properties[fieldName].description) properties[fieldName].description = fieldDescription;
       if (isRequired && !group.required) {
         group.required = true;
         required.push(fieldName);
@@ -248,7 +293,7 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
     fields.push({ name: fieldName, type, required: isRequired, hasLabel, paramDescription, autocomplete });
     fieldNodes.set(fieldName, child.openingElement);
     const prop: JsonSchema = { type: type === "number" || type === "range" ? "number" : type === "checkbox" ? "boolean" : "string" };
-    if (description) prop.description = description;
+    if (fieldDescription) prop.description = fieldDescription;
     properties[fieldName] = prop;
     if (isRequired && !required.includes(fieldName)) required.push(fieldName);
   }

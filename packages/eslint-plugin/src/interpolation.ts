@@ -22,7 +22,7 @@ import type { Rule as ESLintRule } from "eslint";
 import type * as ESTree from "estree";
 import { DYNAMIC, findProperty, propertyKey, staticValue, unwrap, type Resolver } from "./extract.js";
 import { discoverTools } from "./discover.js";
-import { elementsWithin, type JSXAttributeNode, type JSXElementNode, type JSXOpeningElementNode } from "./jsx.js";
+import { attributeNode, elementsWithin, tagName, type JSXAttributeNode, type JSXElementNode } from "./jsx.js";
 import { makeResolver } from "./rule.js";
 import { ruleDocsUrl } from "./docs-url.js";
 
@@ -67,15 +67,6 @@ const FIELDS: Record<string, string> = {
 
 const PARAM = "A parameter description is read by every agent that visits the page";
 
-function attributeNode(el: JSXOpeningElementNode, name: string): JSXAttributeNode | undefined {
-  for (const attr of el.attributes) {
-    if (attr.type !== "JSXAttribute") continue;
-    const attrName = attr.name.type === "JSXIdentifier" ? attr.name.name : attr.name.name.name;
-    if (attrName.toLowerCase() === name) return attr;
-  }
-  return undefined;
-}
-
 /** The expression written inside `attr={...}`, when there is one. */
 function attributeExpression(attr: JSXAttributeNode): ESTree.Node | undefined {
   if (!attr.value || attr.value.type !== "JSXExpressionContainer") return undefined;
@@ -115,7 +106,35 @@ export const noInterpolatedText: ESLintRule.RuleModule = {
       });
     };
 
-    /** Tool text in an object literal: the three top-level fields plus each parameter description. */
+    const checkSchemaParams = (schemaObj: ESTree.ObjectExpression, seen: Set<ESTree.ObjectExpression>) => {
+      if (seen.has(schemaObj)) return;
+      seen.add(schemaObj);
+      const properties = findProperty(schemaObj, "properties");
+      if (properties && properties.value.type !== "AssignmentPattern") {
+        const bag = unwrap(resolve(properties.value as ESTree.Node));
+        if (bag.type === "ObjectExpression") {
+          for (const prop of bag.properties) {
+            if (prop.type !== "Property") continue;
+            const param = unwrap(resolve(prop.value as ESTree.Node));
+            if (param.type !== "ObjectExpression") continue;
+            const description = findProperty(param, "description");
+            if (description && description.value.type !== "AssignmentPattern") {
+              const found = interpolationOf(description.value as ESTree.Node, resolve);
+              const key = propertyKey(prop);
+              if (found) report(found.node, found.shape, PARAM, key === undefined ? "The description of a parameter" : `The description of parameter "${key}"`);
+            }
+            checkSchemaParams(param, seen);
+          }
+        }
+      }
+      const items = findProperty(schemaObj, "items");
+      if (items && items.value.type !== "AssignmentPattern") {
+        const itemSchema = unwrap(resolve(items.value as ESTree.Node));
+        if (itemSchema.type === "ObjectExpression") checkSchemaParams(itemSchema, seen);
+      }
+    };
+
+    /** Tool text in an object literal: the three top-level fields plus each parameter description (nested included). */
     const checkObject = (obj: ESTree.ObjectExpression, label: (field: string) => string) => {
       for (const [field, what] of Object.entries(FIELDS)) {
         if (!fields.has(field)) continue;
@@ -128,21 +147,7 @@ export const noInterpolatedText: ESLintRule.RuleModule = {
       const schema = findProperty(obj, "inputSchema");
       if (!schema || schema.value.type === "AssignmentPattern") return;
       const inner = unwrap(resolve(schema.value as ESTree.Node));
-      if (inner.type !== "ObjectExpression") return;
-      const properties = findProperty(inner, "properties");
-      if (!properties || properties.value.type === "AssignmentPattern") return;
-      const bag = unwrap(resolve(properties.value as ESTree.Node));
-      if (bag.type !== "ObjectExpression") return;
-      for (const prop of bag.properties) {
-        if (prop.type !== "Property") continue;
-        const param = unwrap(resolve(prop.value as ESTree.Node));
-        if (param.type !== "ObjectExpression") continue;
-        const description = findProperty(param, "description");
-        if (!description || description.value.type === "AssignmentPattern") continue;
-        const found = interpolationOf(description.value as ESTree.Node, resolve);
-        const key = propertyKey(prop);
-        if (found) report(found.node, found.shape, PARAM, key === undefined ? "The description of a parameter" : `The description of parameter "${key}"`);
-      }
+      if (inner.type === "ObjectExpression") checkSchemaParams(inner, new Set());
     };
 
     return {
@@ -157,6 +162,7 @@ export const noInterpolatedText: ESLintRule.RuleModule = {
       // `<form toolname={...} tooldescription={...}>` and its fields.
       JSXElement(node: unknown) {
         const el = node as JSXElementNode;
+        if (tagName(el) !== "form") return;
         const opening = el.openingElement;
         if (!attributeNode(opening, "toolname")) return;
         for (const [attr, field, subject] of [

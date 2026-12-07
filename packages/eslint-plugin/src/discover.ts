@@ -31,12 +31,21 @@ type WithParent = ESTree.Node & { parent?: WithParent };
 export function mutates(identifier: ESTree.Node): boolean {
   let node = identifier as WithParent;
   let parent = node.parent;
-  while (parent?.type === "MemberExpression" && parent.object === node) {
-    node = parent;
-    parent = node.parent;
+  let accessedMember = false;
+  while (parent) {
+    if (parent.type === "MemberExpression" && parent.object === node) {
+      accessedMember = true;
+      node = parent;
+      parent = node.parent;
+    } else if (TS_WRAPPERS.has(parent.type)) {
+      node = parent;
+      parent = node.parent;
+    } else {
+      break;
+    }
   }
   if (!parent) return false;
-  if (node === identifier) {
+  if (!accessedMember) {
     // `Object.assign(tool, ...)` with the binding as the target.
     if (parent.type !== "CallExpression" || parent.arguments[0] !== node) return false;
     const callee = unwrap(parent.callee as ESTree.Node);
@@ -48,13 +57,13 @@ export function mutates(identifier: ESTree.Node): boolean {
       callee.property.name === "assign"
     );
   }
-  if (parent.type === "AssignmentExpression") return parent.left === node;
+  if (parent.type === "AssignmentExpression" || parent.type === "AssignmentPattern") return parent.left === node;
   if (parent.type === "UpdateExpression") return true;
   if (parent.type === "UnaryExpression") return parent.operator === "delete";
   if (parent.type === "ForInStatement" || parent.type === "ForOfStatement") return parent.left === node;
-  // A destructuring target: `[tool.x] = arr`, `({ y: tool.x } = obj)`.
+  // A destructuring target: `[tool.x] = arr`, `({ y: tool.x } = obj)` (not computed key `{ [tool.k]: v } = obj`).
   if (parent.type === "ArrayPattern" || parent.type === "RestElement") return true;
-  if (parent.type === "Property") return parent.parent?.type === "ObjectPattern";
+  if (parent.type === "Property") return parent.value === node && parent.parent?.type === "ObjectPattern";
   return false;
 }
 
@@ -97,9 +106,10 @@ export function isToolShaped(obj: ESTree.ObjectExpression, resolve: Resolver): b
 }
 
 /**
- * True when the literal initialises a binding that is then changed in place (`tool.description = ...`,
- * `Object.assign(tool, ...)`). What it holds when it is registered is not what the literal says, so
- * it is left alone, as it is when a definition site is handed such a binding.
+ * True when the literal initialises a binding that is later reassigned or changed in place
+ * (`tool = ...`, `tool.description = ...`, `Object.assign(tool, ...)`). What it holds when
+ * registered is not what the literal says, so it is left alone, as when a definition site is
+ * handed such a binding.
  */
 function initialisesMutatedBinding(obj: ESTree.ObjectExpression, sourceCode: ESLintRule.RuleContext["sourceCode"]): boolean {
   let node = obj as WithParent;
@@ -107,10 +117,59 @@ function initialisesMutatedBinding(obj: ESTree.ObjectExpression, sourceCode: ESL
   const declarator = node.parent;
   if (declarator?.type !== "VariableDeclarator" || declarator.init !== node || declarator.id.type !== "Identifier") return false;
   try {
-    return sourceCode.getDeclaredVariables(declarator).some((variable) => variable.references.some((ref) => mutates(ref.identifier as ESTree.Node)));
+    return sourceCode
+      .getDeclaredVariables(declarator)
+      .some((variable) => variable.references.some((ref) => (ref.isWrite() && !ref.init) || mutates(ref.identifier as ESTree.Node)));
   } catch {
     return false;
   }
+}
+
+interface DiscoveryState {
+  registrations: Map<ESTree.ObjectExpression, ToolObject[]>;
+  candidates: ESTree.ObjectExpression[];
+  resolved?: Array<{ tool: ToolObject; repeat: boolean }>;
+}
+
+const discoveryCaches = new WeakMap<object, Map<unknown, DiscoveryState>>();
+
+function getDiscoveryState(sourceCode: ESLintRule.RuleContext["sourceCode"], settings: unknown): { state: DiscoveryState; isCollector: boolean } {
+  let bySettings = discoveryCaches.get(sourceCode);
+  if (!bySettings) discoveryCaches.set(sourceCode, (bySettings = new Map()));
+  let state = bySettings.get(settings);
+  if (state) return { state, isCollector: false };
+  state = { registrations: new Map(), candidates: [] };
+  bySettings.set(settings, state);
+  return { state, isCollector: true };
+}
+
+function finalizeDiscovery(
+  state: DiscoveryState,
+  resolve: Resolver,
+  sourceCode: ESLintRule.RuleContext["sourceCode"],
+): Array<{ tool: ToolObject; repeat: boolean }> {
+  if (state.resolved) return state.resolved;
+  const resolved: Array<{ tool: ToolObject; repeat: boolean }> = [];
+  const seen = new Set<ESTree.ObjectExpression>();
+  for (const [obj, list] of state.registrations) {
+    // A field is the framework's only when every site that registers the literal fills it in:
+    // `form(model, { experimentalWebMcpTool: t })` and `registerTool(t)` still owe a title.
+    const derived = list.map((t) => t.derived ?? []).reduce((a, b) => a.filter((f) => b.includes(f)));
+    const withDerived = (t: ToolObject): ToolObject => {
+      const { derived: _ignored, ...rest } = t;
+      return derived.length ? { ...rest, derived } : rest;
+    };
+    seen.add(obj);
+    resolved.push({ tool: withDerived(list[0]), repeat: false });
+    for (const t of list.slice(1)) if (t.exposedTo.node) resolved.push({ tool: withDerived(t), repeat: true });
+  }
+  for (const obj of state.candidates) {
+    if (seen.has(obj) || !isToolShaped(obj, resolve) || initialisesMutatedBinding(obj, sourceCode)) continue;
+    seen.add(obj);
+    resolved.push({ tool: { node: obj, exposedTo: { value: undefined } }, repeat: false });
+  }
+  state.resolved = resolved;
+  return resolved;
 }
 
 /**
@@ -120,51 +179,40 @@ function initialisesMutatedBinding(obj: ESTree.ObjectExpression, sourceCode: ESL
  * A literal registered again, with options of its own, comes back with
  * `repeat` set when `repeats` is on: its definition was already judged, but
  * that call's `exposedTo` was not.
+ *
+ * Discovery work is shared across all rules inspecting the same file and
+ * settings, so CallExpression/ObjectExpression traversal runs once per file.
  */
 export function discoverTools(
   context: ESLintRule.RuleContext,
   resolve: Resolver,
   onTool: (tool: ToolObject, repeat: boolean) => void,
   { repeats = false }: { repeats?: boolean } = {},
-): Required<Pick<ESLintRule.RuleListener, "CallExpression" | "ObjectExpression" | "Program:exit">> {
+): Pick<ESLintRule.RuleListener, "CallExpression" | "ObjectExpression" | "Program:exit"> {
+  const { state, isCollector } = getDiscoveryState(context.sourceCode, context.settings);
+  const exitListener = () => {
+    for (const entry of finalizeDiscovery(state, resolve, context.sourceCode)) {
+      if (entry.repeat && !repeats) continue;
+      onTool(entry.tool, entry.repeat);
+    }
+  };
+  if (!isCollector) return { "Program:exit": exitListener };
+
   const sites = definitionSites(context.settings);
   const shaped = toolObjectsEnabled(context.settings);
-  // Every registration of each literal, in source order. A literal is handed over once the whole file
-  // has been read, because a later registration can change what an earlier one made of it.
-  const registrations = new Map<ESTree.ObjectExpression, ToolObject[]>();
-  const seen = new Set<ESTree.ObjectExpression>();
-  const candidates: ESTree.ObjectExpression[] = [];
   return {
     CallExpression(node) {
       for (const tool of toolObjectsFromCall(node as ESTree.CallExpression, sites, resolve)) {
-        const list = registrations.get(tool.node);
+        const list = state.registrations.get(tool.node);
         if (list) list.push(tool);
-        else registrations.set(tool.node, [tool]);
+        else state.registrations.set(tool.node, [tool]);
       }
     },
     ObjectExpression(node) {
-      if (shaped) candidates.push(node as ESTree.ObjectExpression);
+      if (shaped) state.candidates.push(node as ESTree.ObjectExpression);
     },
     // A literal defined above the call that registers it is only known to be a
     // definition site's argument once that call has been visited.
-    "Program:exit"() {
-      for (const [obj, list] of registrations) {
-        // A field is the framework's only when every site that registers the literal fills it in:
-        // `form(model, { experimentalWebMcpTool: t })` and `registerTool(t)` still owe a title.
-        const derived = list.map((t) => t.derived ?? []).reduce((a, b) => a.filter((f) => b.includes(f)));
-        const withDerived = (t: ToolObject): ToolObject => {
-          const { derived: _ignored, ...rest } = t;
-          return derived.length ? { ...rest, derived } : rest;
-        };
-        seen.add(obj);
-        onTool(withDerived(list[0]), false);
-        if (repeats) for (const t of list.slice(1)) if (t.exposedTo.node) onTool(withDerived(t), true);
-      }
-      for (const obj of candidates) {
-        if (seen.has(obj) || !isToolShaped(obj, resolve) || initialisesMutatedBinding(obj, context.sourceCode)) continue;
-        seen.add(obj);
-        onTool({ node: obj, exposedTo: { value: undefined } }, false);
-      }
-    },
+    "Program:exit": exitListener,
   };
 }

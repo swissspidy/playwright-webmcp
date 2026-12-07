@@ -997,3 +997,160 @@ test("review: a literal registered at sites that derive different fields, option
     invalid: [{ code: `defineTool({ name: "bad name" });`, settings: { webmcp: { definitions: ["defineTool"] } }, errors: 1 }],
   });
 });
+
+test("JSX forms: dynamic label text, external aria-labelledby, wrapping radio labels, and trailing spread", () => {
+  const jsxTester = new RuleTester({ languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } } });
+  // Dynamic <label> text (e.g. i18n) suppresses param-description-missing without hiding sensitive-params.
+  jsxTester.run("param-description-missing", plugin.rules["param-description-missing"], {
+    valid: [
+      `const C = () => <form toolname="subscribe" tooldescription="Subscribe to updates"><label htmlFor="email">{t("email")}</label><input id="email" name="email" /></form>;`,
+      `const C = () => <form toolname="subscribe" tooldescription="Subscribe to updates"><label>{label} <input name="email" /></label></form>;`,
+      `const C = () => <div><h2 id="q-title">Search query</h2><form toolname="search" tooldescription="Search the catalogue"><input name="q" aria-labelledby="q-title" /></form></div>;`,
+    ],
+    invalid: [
+      {
+        code: `const C = () => <form toolname="subscribe" tooldescription="Subscribe to updates"><input name="email" /></form>;`,
+        errors: 1,
+      },
+    ],
+  });
+  jsxTester.run("sensitive-params", plugin.rules["sensitive-params"], {
+    valid: [],
+    invalid: [
+      {
+        code: `const C = () => <form toolname="login" tooldescription="Sign in"><label htmlFor="pw">{t("password")}</label><input id="pw" name="password" /></form>;`,
+        errors: 1,
+      },
+    ],
+  });
+  // A wrapping <label> only labels the input it wraps, not another radio with the same name.
+  jsxTester.run("declarative-field-description", plugin.rules["declarative-field-description"], {
+    valid: [
+      `const C = () => <form toolname="pick" tooldescription="Pick a size"><label>Small <input type="radio" name="size" value="s" /></label><label>Large <input type="radio" name="size" value="l" /></label></form>;`,
+    ],
+    invalid: [
+      {
+        code: `const C = () => <form toolname="pick" tooldescription="Pick a size"><label>Small <input type="radio" name="size" value="s" /></label><input type="radio" name="size" value="l" /></form>;`,
+        errors: 1,
+      },
+    ],
+  });
+  // A trailing spread overrides an earlier empty tooldescription.
+  jsxTester.run("declarative-description", plugin.rules["declarative-description"], {
+    valid: [`const C = (props) => <form toolname="search" tooldescription="" {...props}><input name="q" aria-label="Query" /></form>;`],
+    invalid: [
+      {
+        code: `const C = (props) => <form toolname="search" {...props} tooldescription=""><input name="q" aria-label="Query" /></form>;`,
+        errors: 1,
+      },
+    ],
+  });
+});
+
+test("consequential-abort-signal: shadowed names, nested arguments, optional chaining, and new Promise", () => {
+  const base = `name: "place_order", description: "Place the order.", annotations: { consequentialHint: true }`;
+  tester.run("consequential-abort-signal", plugin.rules["consequential-abort-signal"], {
+    valid: [
+      `mc.registerTool({ ${base}, execute: async function(args) { const c = arguments[1]; await submit(args, c); } });`,
+      {
+        code: `expose({ ${base}, execute: async (args) => { await submit(args); } });`,
+        settings: { webmcp: { definitions: [{ call: "expose", derived: ["annotations"] }] } },
+      },
+    ],
+    invalid: [
+      // Shadowed `signal` inside a nested scope is not a read of the tool's parameter.
+      {
+        code: `mc.registerTool({ ${base}, execute: async (args, { signal }) => { await run(async () => { const { signal } = new AbortController(); return fetch("/order", { signal }); }); } });`,
+        errors: [{ messageId: "unread" }],
+      },
+      // Nested function's own `arguments` or enclosing `arguments` in an arrow function do not count.
+      {
+        code: `mc.registerTool({ ${base}, execute: async function(args) { function h() { return arguments[0]; } await submit(h()); } });`,
+        errors: [{ messageId: "unread" }],
+      },
+      {
+        code: `function wrap() { mc.registerTool({ ${base}, execute: async (args) => { await submit(arguments[0]); } }); }`,
+        errors: [{ messageId: "unread" }],
+      },
+      // Optional-chained call and `new Promise(...)` are waiting returns.
+      {
+        code: `mc.registerTool({ ${base}, execute: (args) => api?.placeOrder(args) });`,
+        errors: [{ messageId: "unread" }],
+      },
+      {
+        code: `mc.registerTool({ ${base}, execute(args) { return new Promise((resolve) => setTimeout(resolve, 10)); } });`,
+        errors: [{ messageId: "unread" }],
+      },
+    ],
+  });
+});
+
+test("valid-event-name: optional chaining and static event names", () => {
+  tester.run("valid-event-name", plugin.rules["valid-event-name"], {
+    valid: [`const EV = "toolchange"; const mc = document?.modelContext; mc?.addEventListener(EV, fn);`],
+    invalid: [
+      { code: `const mc = document?.modelContext; mc?.addEventListener("toolchanged", fn);`, errors: 1 },
+      { code: `const EV = "toolchanged"; document.modelContext.addEventListener(EV, fn);`, errors: 1 },
+      { code: "document.modelContext.addEventListener(`tooladded`, fn);", errors: 1 },
+    ],
+  });
+});
+
+test("navigation-consequential: local location variable, depth-aware helper traversal, and derived annotations", () => {
+  const base = `name: "format_address", description: "Format an address."`;
+  tester.run("navigation-consequential", plugin.rules["navigation-consequential"], {
+    valid: [
+      `mc.registerTool({ ${base}, execute(args) { const location = args.address.trim(); return location.replace(/,/g, " "); } });`,
+      {
+        code: `expose({ name: "go", description: "Navigate.", execute() { location.assign("/next"); } });`,
+        settings: { webmcp: { definitions: [{ call: "expose", derived: ["annotations"] }] } },
+      },
+    ],
+    invalid: [
+      // Helper visited at depth 3 first, then directly at depth 0, must still explore its callees.
+      {
+        code: `
+          function leaf() { location.assign("/done"); }
+          function c() { leaf(); }
+          function b() { c(); }
+          function a() { b(); }
+          mc.registerTool({ ${base}, execute() { a(); c(); } });
+        `,
+        errors: 1,
+      },
+    ],
+  });
+});
+
+test("discover & settings: reassigned bindings, computed destructuring keys, nested interpolated params, and extending default sites with derived", () => {
+  // Reassigned binding skips judging the initial literal; computed key read is not a mutation.
+  tester.run("description-missing", plugin.rules["description-missing"], {
+    valid: [`let tool = { name: "search", inputSchema: {}, execute() {} }; tool = { ...tool, description: "Search the catalogue." }; mc.registerTool(tool);`],
+    invalid: [
+      {
+        code: `const tool = { name: "search", inputSchema: {}, execute() {} }; const { [tool.name]: v } = obj; mc.registerTool(tool);`,
+        errors: 1,
+      },
+    ],
+  });
+  // Nested schema parameter descriptions are checked by no-interpolated-text.
+  tester.run("no-interpolated-text", plugin.rules["no-interpolated-text"], {
+    valid: [],
+    invalid: [
+      {
+        code: `mc.registerTool({ name: "filter", description: "Filter items.", inputSchema: { type: "object", properties: { filter: { type: "object", properties: { q: { type: "string", description: \`Search \${store}\` } } } } }, execute() {} });`,
+        errors: 1,
+      },
+    ],
+  });
+  // Extending a default site with `derived` preserves `derived`.
+  tester.run("tool-title-missing", plugin.rules["tool-title-missing"], {
+    valid: [
+      {
+        code: `useWebMCP({ name: "search", description: "Search the catalogue for items.", execute() {} });`,
+        settings: { webmcp: { definitions: [{ call: "useWebMCP", derived: ["title"] }] } },
+      },
+    ],
+    invalid: [],
+  });
+});

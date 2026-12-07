@@ -8,7 +8,7 @@
  */
 import type { Rule as ESLintRule } from "eslint";
 import type * as ESTree from "estree";
-import { builtinRules, lintTools, type Finding, type Rule as LintRule } from "@swissspidy/webmcp-lint";
+import { snapshotFromTools, type Finding, type PageSnapshot, type Rule as LintRule } from "@swissspidy/webmcp-lint";
 import { findProperty, nodeAtPath, toolFromObject, unwrap, type ExtractedTool, type Resolver } from "./extract.js";
 import { discoverTools, mutates } from "./discover.js";
 import { formTool, type ExtractedForm, type JSXElementNode } from "./jsx.js";
@@ -21,11 +21,20 @@ import { findVariable, type SourceCode } from "./scope.js";
  * finding with a path is about the input schema; the rest are keyed by rule.
  */
 const EXPOSED_TO_RULES = new Set(["exposed-to-secure-origins", "exposed-to-origin-only"]);
+const PARAM_DESCRIPTION_RULES = new Set(["param-description-missing", "param-description-length"]);
 
 const NEEDS: Record<string, string[]> = {
   name: ["tool-name-valid", "tool-name-style"],
   description: ["description-missing", "description-length", "description-when-to-use", "description-injection", "declarative-description"],
-  inputSchema: ["param-description-missing", "schema-shape", "schema-no-null-literals", "schema-depth", "schema-unsupported-keywords", "sensitive-params"],
+  inputSchema: [
+    "param-description-missing",
+    "param-description-length",
+    "schema-shape",
+    "schema-no-null-literals",
+    "schema-depth",
+    "schema-unsupported-keywords",
+    "sensitive-params",
+  ],
   exposedTo: [...EXPOSED_TO_RULES],
 };
 
@@ -53,8 +62,10 @@ function aboutDynamic(finding: Finding, dynamic: Set<string>): boolean {
   const field = fieldOf(finding);
   if (field && dynamic.has(field)) return true;
   // Dynamic paths are input schema paths; a tool-level path such as /title is not one of them.
-  if (finding.path && field === "inputSchema")
+  if (finding.path && field === "inputSchema") {
+    if (PARAM_DESCRIPTION_RULES.has(finding.ruleId) && dynamic.has(`${finding.path}/description`)) return true;
     for (const entry of dynamic) if (entry.startsWith("/") && (finding.path === entry || finding.path.startsWith(`${entry}/`))) return true;
+  }
   return false;
 }
 
@@ -131,13 +142,14 @@ interface FileCache {
   /** Extracted tools by definition literal, then by the `exposedTo` node of the call that registered it. */
   tools: Map<ESTree.ObjectExpression, Map<ESTree.Node | undefined, ExtractedTool | undefined>>;
   forms: Map<JSXElementNode, ExtractedForm | undefined>;
+  snapshots: Map<ExtractedTool["definition"], PageSnapshot>;
 }
 
 const fileCaches = new WeakMap<object, FileCache>();
 
 function fileCache(sourceCode: SourceCode): FileCache {
   let cache = fileCaches.get(sourceCode);
-  if (!cache) fileCaches.set(sourceCode, (cache = { tools: new Map(), forms: new Map() }));
+  if (!cache) fileCaches.set(sourceCode, (cache = { tools: new Map(), forms: new Map(), snapshots: new Map() }));
   return cache;
 }
 
@@ -166,8 +178,15 @@ function createResolver(sourceCode: SourceCode): Resolver {
   return resolve;
 }
 
-/** Every built-in rule switched off; a rule's own entry is then set to its options. */
-const ALL_OFF: Record<string, false> = Object.fromEntries(builtinRules.map((r) => [r.id, false]));
+function validateRuleEnums(rule: LintRule, options: Record<string, unknown>): void {
+  for (const name of Object.keys(rule.enums ?? {})) {
+    const allowed = rule.enums![name];
+    const value = options[name];
+    if (value !== undefined && !allowed.includes(value as string)) {
+      throw new TypeError(`${rule.id}: "${name}" must be one of ${allowed.join(", ")}, got ${JSON.stringify(value)}`);
+    }
+  }
+}
 
 export function createRule(rule: LintRule): ESLintRule.RuleModule {
   return {
@@ -181,14 +200,22 @@ export function createRule(rule: LintRule): ESLintRule.RuleModule {
       messages: { finding: "{{message}}" },
     },
     create(context) {
-      const options = (context.options[0] ?? {}) as Record<string, unknown>;
+      const options = { ...(rule.defaults ?? {}), ...((context.options[0] ?? {}) as Record<string, unknown>) };
+      validateRuleEnums(rule, options);
       const resolve = makeResolver(context.sourceCode);
       const cache = fileCache(context.sourceCode);
-      const rules = { ...ALL_OFF, [rule.id]: options };
+      const snapshotFor = (definition: ExtractedTool["definition"]): PageSnapshot => {
+        let snapshot = cache.snapshots.get(definition);
+        if (!snapshot) {
+          snapshot = snapshotFromTools([definition], { url: "about:blank" });
+          cache.snapshots.set(definition, snapshot);
+        }
+        return snapshot;
+      };
       const report = (definition: ExtractedTool["definition"], dynamic: Set<string>, locateFinding: (finding: Finding) => ESTree.Node) => {
         if (dynamic.has("*")) return;
-        const result = lintTools([definition], { scope: "tool", rules, url: context.filename });
-        for (const finding of result.findings) {
+        const findings = rule.check({ snapshot: snapshotFor(definition), options });
+        for (const finding of findings) {
           if (aboutDynamic(finding, dynamic)) continue;
           context.report({
             node: locateFinding(finding) as ESLintRule.Node,

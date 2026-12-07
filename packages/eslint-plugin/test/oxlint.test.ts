@@ -300,3 +300,44 @@ export class Registration {
     "registration.component.ts webmcp(tool-name-valid)",
   ]);
 });
+
+test("oxlint handles TypeScript this parameters, TS-wrapped mutations, and as const event names", () => {
+  const { status, stdout, stderr } = runOxlint(
+    {
+      "ts-edges.ts": `const mc = document?.modelContext;
+mc?.addEventListener("tooladded" as const, () => {});
+
+const draft = { name: "search", inputSchema: {}, execute() {} };
+(draft as any).description = "Search the catalogue.";
+mc?.registerTool(draft);
+
+mc?.registerTool({
+  name: "place_order",
+  description: "Place the order.",
+  annotations: { consequentialHint: true },
+  execute: async function (this: unknown, args: Record<string, unknown>) {
+    await fetch("/order", { method: "POST", body: JSON.stringify(args) });
+  },
+});
+`,
+    },
+    {
+      jsPlugins: [{ name: "webmcp", specifier: pluginPath }],
+      rules: {
+        "webmcp/valid-event-name": "error",
+        "webmcp/description-missing": "error",
+        "webmcp/consequential-abort-signal": "error",
+      },
+    },
+  );
+  assert.equal(status, 1, stderr);
+  assert.deepEqual(
+    diagnostics(stdout)
+      .map((d) => [d.rule, d.line])
+      .sort(),
+    [
+      ["webmcp(consequential-abort-signal)", 12],
+      ["webmcp(valid-event-name)", 2],
+    ],
+  );
+});

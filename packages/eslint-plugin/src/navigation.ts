@@ -52,12 +52,27 @@ function isParameter(identifier: ESTree.Identifier, sourceCode: SourceCode): boo
 }
 
 /**
- * `location`, `window.location`, `document.location`: the browser's own object. Not `args.location`
- * or a `location` parameter, which are data that happens to share the name.
+ * `location`, `window.location`, `document.location`: the browser's own object. Not `args.location`,
+ * a `location` parameter, or a local `const location = ...` variable holding unrelated data.
  */
-function isLocation(node: Node, sourceCode: SourceCode): boolean {
+function isLocation(node: Node, sourceCode: SourceCode, seen = new Set<string>()): boolean {
   const n = unwrap(node);
-  if (n.type === "Identifier") return n.name === "location" && !isParameter(n, sourceCode);
+  if (n.type === "Identifier") {
+    if (seen.has(n.name)) return false;
+    const variable = findVariable(n, sourceCode);
+    if (variable && variable.defs.length > 0) {
+      // A local binding only refers to browser location if it aliases `window.location` / `document.location`.
+      if (variable.defs.length === 1) {
+        const def = variable.defs[0];
+        if (def.type === "Variable" && def.node.type === "VariableDeclarator" && def.node.init) {
+          seen.add(n.name);
+          return isLocation(def.node.init as Node, sourceCode, seen);
+        }
+      }
+      return false;
+    }
+    return n.name === "location";
+  }
   if (n.type !== "MemberExpression" || lastName(n) !== "location") return false;
   const object = unwrap(n.object as Node);
   return object.type === "Identifier" && GLOBAL_OBJECTS.has(object.name);
@@ -120,9 +135,9 @@ interface Hit {
 }
 
 /** The first navigation reachable from a function body, following calls to local functions. */
-function findNavigation(fn: AnyFunction, resolve: Resolver, sourceCode: SourceCode, depth = 0, seen = new Set<AnyFunction>()): Hit | undefined {
-  if (seen.has(fn)) return undefined;
-  seen.add(fn);
+function findNavigation(fn: AnyFunction, resolve: Resolver, sourceCode: SourceCode, depth = 0, seen = new Map<AnyFunction, number>()): Hit | undefined {
+  if ((seen.get(fn) ?? Infinity) <= depth) return undefined;
+  seen.set(fn, depth);
   const stack: Node[] = [fn.body as Node];
   while (stack.length) {
     const node = stack.pop()!;
@@ -157,7 +172,8 @@ export const navigationConsequential: ESLintRule.RuleModule = {
   },
   create(context) {
     const resolve = makeResolver(context.sourceCode);
-    return discoverTools(context, resolve, ({ node: obj }) => {
+    return discoverTools(context, resolve, ({ node: obj, derived }) => {
+      if (derived?.includes("annotations")) return;
       // A spread may carry annotations or execute this rule cannot see.
       if (obj.properties.some((p) => p.type !== "Property")) return;
       const execute = findProperty(obj, "execute");
