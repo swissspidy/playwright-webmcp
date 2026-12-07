@@ -61,10 +61,12 @@ function isLocation(node: Node, sourceCode: SourceCode, seen = new Set<string>()
     if (seen.has(n.name)) return false;
     const variable = findVariable(n, sourceCode);
     if (variable && variable.defs.length > 0) {
-      // A local binding only refers to browser location if it aliases `window.location` / `document.location`.
+      // A local binding only refers to browser location if it aliases `window.location` / `document.location`
+      // and is never reassigned.
       if (variable.defs.length === 1) {
         const def = variable.defs[0];
-        if (def.type === "Variable" && def.node.type === "VariableDeclarator" && def.node.init) {
+        const reassigned = variable.references.some((ref) => ref.isWrite() && ref.identifier !== def.name);
+        if (!reassigned && def.type === "Variable" && def.node.type === "VariableDeclarator" && def.node.init) {
           seen.add(n.name);
           return isLocation(def.node.init as Node, sourceCode, seen);
         }

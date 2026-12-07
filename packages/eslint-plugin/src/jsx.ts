@@ -149,10 +149,10 @@ function staticText(children: unknown[], resolve: Resolver): StaticText {
       } else if (child.type === "JSXElement") {
         const el = child as unknown as JSXElementNode;
         const name = tagName(el);
-        // Capitalized component (e.g. <Trans /> / <FormattedMessage />) renders text at runtime.
+        // Capitalized/member components (e.g. <Trans>...</Trans>, <ShortText>...</ShortText>)
+        // may transform or ignore their children at runtime, so treat their output as dynamic.
         if (!name || /^[A-Z]/.test(name)) {
-          if (Array.isArray(el.children) && el.children.length > 0) visit(el.children);
-          else isDynamic = true;
+          isDynamic = true;
         } else if (Array.isArray(el.children)) {
           visit(el.children);
         }
@@ -160,7 +160,7 @@ function staticText(children: unknown[], resolve: Resolver): StaticText {
     }
   };
   visit(children);
-  const text = parts.join(" ").replace(/\s+/g, " ").trim();
+  const text = parts.join("").replace(/\s+/g, " ").trim();
   if (isDynamic) return DYNAMIC;
   return text || undefined;
 }
@@ -274,8 +274,8 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
     const isRequired = isPresent(requiredValue) || requiredValue === DYNAMIC;
     // The browser uses the label's text as the description when toolparamdescription is absent.
     const derivedDescription: StaticText = paramDescription ?? labelText ?? wrapLabelText;
-    if (derivedDescription === DYNAMIC) dynamic.add(`/properties/${fieldName}/description`);
     const fieldDescription = typeof derivedDescription === "string" ? derivedDescription : undefined;
+    const descPath = `/properties/${fieldName}/description`;
     // The radios of a group are one parameter, reported once: labelled when every option is, described
     // when any option is. Other controls that share a name stay separate fields, so that a password
     // input is still seen next to a text input of the same name.
@@ -283,13 +283,20 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
     if (group) {
       group.hasLabel &&= hasLabel;
       group.paramDescription ??= paramDescription;
-      if (fieldDescription && !properties[fieldName].description) properties[fieldName].description = fieldDescription;
+      if (fieldDescription) {
+        if (!properties[fieldName].description) properties[fieldName].description = fieldDescription;
+        dynamic.delete(descPath);
+      } else if (derivedDescription === DYNAMIC && !properties[fieldName].description) {
+        dynamic.add(descPath);
+      }
       if (isRequired && !group.required) {
         group.required = true;
         required.push(fieldName);
       }
       continue;
     }
+    if (derivedDescription === DYNAMIC) dynamic.add(descPath);
+    else dynamic.delete(descPath);
     fields.push({ name: fieldName, type, required: isRequired, hasLabel, paramDescription, autocomplete });
     fieldNodes.set(fieldName, child.openingElement);
     const prop: JsonSchema = { type: type === "number" || type === "range" ? "number" : type === "checkbox" ? "boolean" : "string" };

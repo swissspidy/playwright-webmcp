@@ -87,14 +87,8 @@ export function normalizeSite(entry: DefinitionSiteSetting): DefinitionSite | un
   };
 }
 
-const sitesCache = new WeakMap<object, DefinitionSite[]>();
-
 /** Definition sites for a lint run: the defaults plus whatever `settings.webmcp.definitions` adds. */
 export function definitionSites(settings: unknown): DefinitionSite[] {
-  if (settings && typeof settings === "object") {
-    const cached = sitesCache.get(settings);
-    if (cached) return cached;
-  }
   const extra = ((settings as { webmcp?: WebMCPSettings } | undefined)?.webmcp?.definitions ?? []) as DefinitionSiteSetting[];
   // The same definition location listed twice (a default repeated in settings, say) would report
   // every finding twice; keep one entry per call/argument/tools/property and merge `options` and `derived`.
@@ -111,9 +105,7 @@ export function definitionSites(settings: unknown): DefinitionSite[] {
       if (site.derived?.length) existing.derived = [...new Set([...(existing.derived ?? []), ...site.derived])];
     }
   }
-  const result = [...byLocation.values()];
-  if (settings && typeof settings === "object") sitesCache.set(settings, result);
-  return result;
+  return [...byLocation.values()];
 }
 
 /** Whether tool-shaped object literals outside definition sites are linted. */
