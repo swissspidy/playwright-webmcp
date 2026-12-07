@@ -299,6 +299,19 @@ test.describe("smoke and reporter hardening", () => {
         },
       ),
     ).rejects.toThrow("page closed");
+
+    const cappedTool: ToolSnapshot = {
+      name: "bulk_lookup",
+      description: "Look up many items.",
+      inputSchema: { type: "object", properties: { ids: { type: "array", items: { type: "string" }, minItems: 1001 } }, required: ["ids"] },
+      annotations: { readOnlyHint: true },
+      origin: "https://shop.test",
+      frame: 0,
+      source: "imperative",
+    };
+    const cappedReport = await runSmoke([cappedTool], async () => ({ ok: true }), { kinds: ["valid-minimal"] });
+    expect(cappedReport.runs).toEqual([]);
+    expect(cappedReport.skipped).toEqual(["bulk_lookup"]);
   });
 
   test("reporter reads disk-backed attachment paths and deduplicates retried tests", () => {

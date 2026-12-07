@@ -1,6 +1,8 @@
 import { test, expect } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -163,6 +165,70 @@ test("mergeChromiumArgs merges --enable-features without disabling WebMCP", () =
     "--disable-gpu",
   ]);
   expect(mergeChromiumArgs(["--enable-features", "FeatureA,WebMCP", "--enable-features=FeatureB"])).toEqual(["--enable-features=WebMCP,FeatureA,FeatureB"]);
+  expect(mergeChromiumArgs(["--enable-features", "--disable-features=Foo"])).toEqual(["--enable-features=WebMCP", "--disable-features=Foo"]);
+});
+
+test("POST rewritten to GET across redirects hands off cross-origin 307 as bodyless GET without audit headers", async ({ browser }) => {
+  const crossOriginHits: Array<{ method?: string; body: string; header?: string | string[] }> = [];
+  const otherServer = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      crossOriginHits.push({ method: req.method, body: Buffer.concat(chunks).toString("utf8"), header: req.headers["x-audit-secret"] });
+      res.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*" });
+      res.end("ok");
+    });
+  });
+  await new Promise<void>((r) => otherServer.listen(0, "127.0.0.1", r));
+  const otherPort = (otherServer.address() as AddressInfo).port;
+
+  const mainServer = createServer((req, res) => {
+    if (req.url === "/step1" && req.method === "POST") {
+      res.writeHead(302, { location: "/step2" });
+      res.end();
+      return;
+    }
+    if (req.url === "/step2") {
+      res.writeHead(307, { location: `http://127.0.0.1:${otherPort}/final` });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(`<!doctype html><script>fetch("/step1", { method: "POST", body: "secret-upload" });</script>`);
+  });
+  await new Promise<void>((r) => mainServer.listen(0, "localhost", r));
+  const mainPort = (mainServer.address() as AddressInfo).port;
+
+  try {
+    await audit({
+      url: `http://localhost:${mainPort}/`,
+      crawl: false,
+      browser,
+      settleMs: 300,
+      headers: { "x-audit-secret": "top-secret" },
+    });
+    expect(crossOriginHits).toEqual([{ method: "GET", body: "", header: undefined }]);
+  } finally {
+    await new Promise<void>((r) => mainServer.close(() => r()));
+    await new Promise<void>((r) => otherServer.close(() => r()));
+  }
+});
+
+test("audit surfaces context.close() failures when using a caller-owned browser", async ({ browser, baseURL }) => {
+  const realNewContext = browser.newContext.bind(browser);
+  const fakeBrowser = {
+    newContext: async (...args: Parameters<typeof browser.newContext>) => {
+      const ctx = await realNewContext(...args);
+      const realClose = ctx.close.bind(ctx);
+      ctx.close = async () => {
+        await realClose();
+        throw new Error("context close failed");
+      };
+      return ctx;
+    },
+  } as unknown as typeof browser;
+
+  await expect(audit({ url: baseURL!, crawl: false, browser: fakeBrowser, settleMs: 100 })).rejects.toThrow("context close failed");
 });
 
 test("detectDrift scopes by origin and ignores same-page duplicates", () => {
