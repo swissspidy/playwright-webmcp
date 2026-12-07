@@ -313,6 +313,13 @@ test.describe("smoke and reporter hardening", () => {
     expect(cappedReport.runs).toEqual([]);
     expect(cappedReport.skipped).toEqual(["bulk_lookup"]);
     expect(cappedReport.noInputs).toEqual(["bulk_lookup"]);
+    expect(cappedReport.excludedByTools).toBeUndefined();
+
+    const mixedReport = await runSmoke([tool, cappedTool], async () => ({ ok: true }), { tools: ["bulk_lookup"], kinds: ["valid-minimal"] });
+    expect(mixedReport.runs).toEqual([]);
+    expect(mixedReport.skipped).toEqual(["ping", "bulk_lookup"]);
+    expect(mixedReport.noInputs).toEqual(["bulk_lookup"]);
+    expect(mixedReport.excludedByTools).toEqual(["ping"]);
   });
 
   test("reporter reads disk-backed attachment paths and deduplicates retried tests", () => {

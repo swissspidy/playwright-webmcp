@@ -59,7 +59,7 @@ export interface PageAudit {
   snapshot?: PageSnapshot;
   contract?: ToolContract;
   lint?: LintResult;
-  smoke?: SmokeReport & { skipped: string[]; noInputs?: string[] };
+  smoke?: SmokeReport & { skipped: string[]; noInputs?: string[]; excludedByTools?: string[] };
   api?: "native" | "none";
   cdp?: boolean;
 }
@@ -433,17 +433,26 @@ export function renderMarkdown(report: AuditReport): string {
       );
       if (!p.smoke.runs.length && p.smoke.skipped.length) {
         const noInputs = new Set(p.smoke.noInputs ?? []);
-        const hasSelectionSkipped = p.smoke.skipped.some((name) => !noInputs.has(name));
-        if (noInputs.size && !hasSelectionSkipped) {
+        const excludedByTools = new Set(p.smoke.excludedByTools ?? []);
+        const readOnlyTools = new Set(
+          (p.contract?.tools ?? []).filter((t) => t.annotations?.readOnlyHint === true || t.annotations?.readOnly === true).map((t) => t.name),
+        );
+        const selectionSkipped = p.smoke.skipped.filter((name) => !noInputs.has(name));
+        const hasExcludedByFilter = excludedByTools.size > 0 || selectionSkipped.some((name) => readOnlyTools.has(name));
+        if (noInputs.size && !selectionSkipped.length) {
           lines.push("No generated inputs matched the selected smoke kinds for the selected tool(s) on this page.", "");
         } else if (!noInputs.size) {
           lines.push(
-            "No tool on this page is annotated read-only (`readOnlyHint`), so none was called. Annotate the tools that are safe to call, or pass `--all-tools` (`smokeOptions: { all: true }`) to call every tool.",
+            hasExcludedByFilter
+              ? "No tool matched the configured smoke selection (`smokeOptions.tools`), so none was called."
+              : "No tool on this page is annotated read-only (`readOnlyHint`), so none was called. Annotate the tools that are safe to call, or pass `--all-tools` (`smokeOptions: { all: true }`) to call every tool.",
             "",
           );
         } else {
           lines.push(
-            `No generated inputs matched the selected smoke kinds for ${[...noInputs].map((t) => `\`${t}\``).join(", ")}. Other tool(s) on this page are not annotated read-only (\`readOnlyHint\`); annotate safe tools or pass \`--all-tools\` (\`smokeOptions: { all: true }\`) to call them.`,
+            hasExcludedByFilter
+              ? `No generated inputs matched the selected smoke kinds for ${[...noInputs].map((t) => `\`${t}\``).join(", ")}; other tool(s) were excluded by \`smokeOptions.tools\`.`
+              : `No generated inputs matched the selected smoke kinds for ${[...noInputs].map((t) => `\`${t}\``).join(", ")}. Other tool(s) on this page are not annotated read-only (\`readOnlyHint\`); annotate safe tools or pass \`--all-tools\` (\`smokeOptions: { all: true }\`) to call them.`,
             "",
           );
         }
