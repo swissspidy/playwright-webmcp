@@ -59,7 +59,7 @@ export interface PageAudit {
   snapshot?: PageSnapshot;
   contract?: ToolContract;
   lint?: LintResult;
-  smoke?: SmokeReport & { skipped: string[] };
+  smoke?: SmokeReport & { skipped: string[]; noInputs?: string[] };
   api?: "native" | "none";
   cdp?: boolean;
 }
@@ -431,11 +431,23 @@ export function renderMarkdown(report: AuditReport): string {
         `Smoke: ${p.smoke.runs.length} generated input(s) against ${exercised} tool(s), ${p.smoke.findings.length} finding(s)${p.smoke.skipped.length ? `; not called: ${p.smoke.skipped.map((t) => `\`${t}\``).join(", ")}` : ""}.`,
         "",
       );
-      if (!p.smoke.runs.length && p.smoke.skipped.length)
-        lines.push(
-          "No tool on this page is annotated read-only (`readOnlyHint`), so none was called. Annotate the tools that are safe to call, or pass `--all-tools` (`smokeOptions: { all: true }`) to call every tool.",
-          "",
-        );
+      if (!p.smoke.runs.length && p.smoke.skipped.length) {
+        const noInputs = new Set(p.smoke.noInputs ?? []);
+        const hasSelectionSkipped = p.smoke.skipped.some((name) => !noInputs.has(name));
+        if (noInputs.size && !hasSelectionSkipped) {
+          lines.push("No generated inputs matched the selected smoke kinds for the selected tool(s) on this page.", "");
+        } else if (!noInputs.size) {
+          lines.push(
+            "No tool on this page is annotated read-only (`readOnlyHint`), so none was called. Annotate the tools that are safe to call, or pass `--all-tools` (`smokeOptions: { all: true }`) to call every tool.",
+            "",
+          );
+        } else {
+          lines.push(
+            `No generated inputs matched the selected smoke kinds for ${[...noInputs].map((t) => `\`${t}\``).join(", ")}. Other tool(s) on this page are not annotated read-only (\`readOnlyHint\`); annotate safe tools or pass \`--all-tools\` (\`smokeOptions: { all: true }\`) to call them.`,
+            "",
+          );
+        }
+      }
       if (p.smoke.findings.length) lines.push("```", formatFindings({ findings: p.smoke.findings, counts: p.smoke.counts, rulesRun: [] }), "```", "");
       if (p.smoke.runs.length) lines.push(formatSmokeRuns(p.smoke.runs), "");
     }

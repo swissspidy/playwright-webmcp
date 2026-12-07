@@ -312,6 +312,7 @@ test.describe("smoke and reporter hardening", () => {
     const cappedReport = await runSmoke([cappedTool], async () => ({ ok: true }), { kinds: ["valid-minimal"] });
     expect(cappedReport.runs).toEqual([]);
     expect(cappedReport.skipped).toEqual(["bulk_lookup"]);
+    expect(cappedReport.noInputs).toEqual(["bulk_lookup"]);
   });
 
   test("reporter reads disk-backed attachment paths and deduplicates retried tests", () => {

@@ -77,6 +77,26 @@ test("the report explains an empty smoke run", () => {
   expect(md).toContain("Smoke: 0 generated input(s) against 0 tool(s)");
   expect(md).toContain("No tool on this page is annotated read-only");
   expect(md).toContain("--all-tools");
+
+  const noInputsOnly = renderMarkdown({
+    startUrl: "https://shop.test/",
+    finishedAt: "",
+    pages: [
+      {
+        url: "https://shop.test/",
+        status: "ok",
+        api: "native",
+        contract: { version: 1, tools: [] },
+        smoke: { runs: [], findings: [], counts: { error: 0, warning: 0, info: 0 }, skipped: ["bulk_lookup"], noInputs: ["bulk_lookup"] },
+      },
+    ],
+    drift: [],
+    tools: ["bulk_lookup"],
+    findings: [],
+  });
+  expect(noInputsOnly).toContain("No generated inputs matched the selected smoke kinds");
+  expect(noInputsOnly).not.toContain("--all-tools");
+  expect(noInputsOnly).not.toContain("No tool on this page is annotated read-only");
 });
 
 test("a baseline report surfaces contract changes per page and pages that disappeared", async ({ browser, baseURL }) => {

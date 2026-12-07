@@ -172,7 +172,7 @@ export class WebMCP {
    * Execute generated inputs against tools and judge the results. Without
    * `tools` or `all`, only tools annotated read-only are exercised.
    */
-  async smoke(options: SmokeOptions = {}): Promise<SmokeReport & { skipped: string[] }> {
+  async smoke(options: SmokeOptions = {}): Promise<SmokeReport & { skipped: string[]; noInputs?: string[] }> {
     const tools = await this.tools();
     const report = await runSmoke(tools, (name, args) => this.call(name, args), options, watchPage(this.page));
     await this.attach(ATTACHMENTS.smoke, { url: this.page.url(), ...report });
