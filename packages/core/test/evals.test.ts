@@ -48,6 +48,9 @@ test("declared, unconstrained, and unavailable result schemas survive tools.json
   const shape = { type: "object", properties: { colour: { type: "string" } }, required: ["colour"] };
   const tools = [{ name: "declared", outputSchema: shape }, { name: "unconstrained", outputSchema: {} }, { name: "absent" }];
   const file = toToolsSchema(snapshotFromTools(tools));
-  assert.deepEqual(file.tools.map((t) => t.outputSchema), [shape, {}, null]);
+  assert.deepEqual(
+    file.tools.map((t) => t.outputSchema),
+    [shape, {}, null],
+  );
   assert.deepEqual(toToolsSchema(snapshotFromTools(file)), file);
 });

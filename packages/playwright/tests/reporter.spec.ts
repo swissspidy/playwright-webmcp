@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, expect } from "@playwright/test";
-import { collectFrame, toToolsSchema } from "@swissspidy/webmcp-lint";
+import { collectFrame, toToolsSchema, type ToolSnapshot } from "@swissspidy/webmcp-lint";
 import Reporter from "../src/reporter.js";
 
 test("reporter writes tools.json, coverage.json and TOOLS.md from attachments", async () => {
@@ -75,7 +75,7 @@ test("reporter preserves nested, undeclared, and empty outputSchema in tools.jso
       frame: 0,
       source: "imperative",
     },
-  ];
+  ] satisfies ToolSnapshot[];
   reporter.onTestEnd(
     { title: "outputSchema handoff" } as never,
     {
@@ -119,37 +119,44 @@ test("native page snapshot → reporter.onEnd writes full outputSchema equality"
     if (!mc || typeof mc.registerTool !== "function") {
       return {
         ok: false as const,
-        reason: `modelContext unavailable (keys=${Object.keys(document).filter((k) => /model|webmcp|context/i.test(k)).join(",") || "none"})`,
+        reason: `modelContext unavailable (keys=${
+          Object.keys(document)
+            .filter((k) => /model|webmcp|context/i.test(k))
+            .join(",") || "none"
+        })`,
       };
     }
-    // Spread of a Chrome 160 tool descriptor drops outputSchema; read it explicitly below.
-    mc.registerTool({
+    await mc.registerTool({
       name: "colour_declared",
       description: "Declared nested result schema.",
       inputSchema: { type: "object", properties: {} },
       outputSchema: shape,
       execute: async () => ({ colour: "red", meta: { ink: "blue" } }),
     } as never);
-    mc.registerTool({
+    await mc.registerTool({
       name: "colour_undeclared",
       description: "No result schema.",
       inputSchema: { type: "object", properties: {} },
       execute: async () => ({ ok: true }),
     } as never);
-    mc.registerTool({
+    await mc.registerTool({
       name: "colour_empty",
       description: "Explicit empty result schema.",
       inputSchema: { type: "object", properties: {} },
       outputSchema: {},
       execute: async () => ({}),
     } as never);
-    return { ok: true as const };
+    const descriptor = (await mc.getTools()).find((t) => t.name === "colour_declared");
+    if (!descriptor) throw new Error("Registered colour_declared tool was not found");
+    return { ok: true as const, exposesSchema: "outputSchema" in descriptor && descriptor.outputSchema != null };
   }, nested);
 
   test.skip(!registered.ok, `native WebMCP unavailable: ${"reason" in registered ? registered.reason : "unknown"}`);
 
-  const collected = await page.evaluate(collectFrame);
-  expect(collected.frame.api === "native" || collected.frame.api === "polyfill").toBeTruthy();
+  if (registered.ok) test.skip(!registered.exposesSchema, "Native descriptors do not expose a declared outputSchema in this browser");
+
+  const collected = await page.evaluate(collectFrame, {});
+  expect(collected.frame.api).toBe("native");
 
   const focus = ["colour_declared", "colour_undeclared", "colour_empty"] as const;
   const focused = collected.tools.filter((t) => (focus as readonly string[]).includes(t.name));
@@ -174,9 +181,7 @@ test("native page snapshot → reporter.onEnd writes full outputSchema equality"
   );
   reporter.onEnd();
   const onDisk = JSON.parse(readFileSync(join(dir, "tools.json"), "utf8"));
-  const diskByName = Object.fromEntries(
-    onDisk.tools.map((t: { name: string; outputSchema: unknown }) => [t.name, t.outputSchema]),
-  );
+  const diskByName = Object.fromEntries(onDisk.tools.map((t: { name: string; outputSchema: unknown }) => [t.name, t.outputSchema]));
   expect(diskByName).toMatchObject({
     colour_declared: nested,
     colour_undeclared: null,
