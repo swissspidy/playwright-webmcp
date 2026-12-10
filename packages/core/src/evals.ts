@@ -50,7 +50,7 @@ export function toToolsSchema(snapshot: Pick<PageSnapshot, "tools">): EvalToolsS
   for (const t of snapshot.tools) {
     if (seen.has(t.name)) continue;
     seen.add(t.name);
-    tools.push({ name: t.name, description: t.description ?? "", inputSchema: t.inputSchema ?? null, outputSchema: null });
+    tools.push({ name: t.name, description: t.description ?? "", inputSchema: t.inputSchema ?? null, outputSchema: t.outputSchema ?? null });
   }
   return { tools };
 }

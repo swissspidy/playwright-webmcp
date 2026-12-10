@@ -68,6 +68,7 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
       title: typeof t.title === "string" && t.title ? t.title : undefined,
       description: String(t.description ?? ""),
       inputSchema: safeJson(t.inputSchema),
+      ...(t.outputSchema != null ? { outputSchema: safeJson(t.outputSchema) } : {}),
       annotations: safeJson(t.annotations) ?? undefined,
       origin: String(t.origin ?? location.origin),
       source: decl ? "declarative" : "imperative",

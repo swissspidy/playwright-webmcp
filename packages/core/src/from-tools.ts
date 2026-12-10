@@ -16,6 +16,7 @@ export interface ToolDefinitionLike {
   title?: string;
   description?: string | null;
   inputSchema?: JsonSchema | null;
+  outputSchema?: JsonSchema | null;
   annotations?: Record<string, unknown> | null;
   /** Origins passed as `registerTool(tool, { exposedTo })`. */
   exposedTo?: string[];
@@ -74,6 +75,7 @@ export function snapshotFromTools(tools: ToolDefinitionLike[] | EvalToolsSchema,
         description: typeof t?.description === "string" ? t.description : "",
         // A schema that is not an object (a string, a number) is kept, so schema-shape can report it rather than treat it as absent.
         inputSchema: t?.inputSchema === undefined || t?.inputSchema === null ? null : (t.inputSchema as JsonSchema),
+        ...(t?.outputSchema != null ? { outputSchema: t.outputSchema } : {}),
         origin,
         frame: 0,
         source: t?.source === "declarative" ? "declarative" : "imperative",

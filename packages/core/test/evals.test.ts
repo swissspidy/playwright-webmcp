@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { toEvalCase, toToolsSchema } from "../src/evals.js";
+import { snapshotFromTools } from "../src/from-tools.js";
 import type { RecordedCall } from "../src/types.js";
 
 const calls: RecordedCall[] = [
@@ -41,4 +42,15 @@ test("toToolsSchema dedupes by name and matches the CLI's tools.json shape", () 
     { name: "a", description: "dup", inputSchema: null, origin: "o", frame: 1, source: "imperative" as const },
   ];
   assert.deepEqual(toToolsSchema({ tools }), { tools: [{ name: "a", description: "A", inputSchema: { type: "object" }, outputSchema: null }] });
+});
+
+test("declared, unconstrained, and unavailable result schemas survive tools.json round trips", () => {
+  const shape = { type: "object", properties: { colour: { type: "string" } }, required: ["colour"] };
+  const tools = [{ name: "declared", outputSchema: shape }, { name: "unconstrained", outputSchema: {} }, { name: "absent" }];
+  const file = toToolsSchema(snapshotFromTools(tools));
+  assert.deepEqual(
+    file.tools.map((t) => t.outputSchema),
+    [shape, {}, null],
+  );
+  assert.deepEqual(toToolsSchema(snapshotFromTools(file)), file);
 });

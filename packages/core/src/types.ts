@@ -35,6 +35,8 @@ export interface ToolSnapshot {
   title?: string;
   description: string;
   inputSchema: JsonSchema | null;
+  /** The declared output schema, when exposed by this source. */
+  outputSchema?: JsonSchema | null;
   annotations?: Record<string, unknown>;
   origin: string;
   /** Index into PageSnapshot.frames. */
