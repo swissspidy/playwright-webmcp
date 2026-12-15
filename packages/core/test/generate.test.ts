@@ -292,4 +292,21 @@ test("judgeRuns validates tool results against declared outputSchema", () => {
     anyOf: [outputSchema, { type: "object", required: ["error"], properties: { error: { type: "string" } } }],
   };
   assert.deepEqual(ids({ error: "rate limited" }, withErrorBranch as never), []);
+
+  // String outputSchema unwraps single-text MCP content results.
+  assert.deepEqual(ids({ content: [{ type: "text", text: "hello" }] }, { type: "string" } as never), []);
+  // Boolean subschemas reject false and allow true.
+  assert.deepEqual(ids({ secret: 1 }, { type: "object", properties: { secret: false } } as never), ["result-output-schema-mismatch"]);
+  assert.deepEqual(ids({}, { type: "object", properties: { secret: false } } as never), []);
+  assert.deepEqual(ids([1], { type: "array", items: false } as never), ["result-output-schema-mismatch"]);
+  assert.deepEqual(ids([], { type: "array", items: false } as never), []);
+  // Numeric bounds (minimum / maximum).
+  const bounded = { type: "object", properties: { total: { type: "integer", minimum: 0 } } };
+  assert.deepEqual(ids({ total: -1 }, bounded as never), ["result-output-schema-mismatch"]);
+  assert.deepEqual(ids({ total: 0 }, bounded as never), []);
+  // patternProperties are not treated as additionalProperties.
+  const patterned = { type: "object", patternProperties: { "^x": { type: "string" } }, additionalProperties: false };
+  assert.deepEqual(ids({ x1: "ok" }, patterned as never), []);
+  assert.deepEqual(ids({ x1: 123 }, patterned as never), ["result-output-schema-mismatch"]);
+  assert.deepEqual(ids({ y1: "no" }, patterned as never), ["result-output-schema-mismatch"]);
 });

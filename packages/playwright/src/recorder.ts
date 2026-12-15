@@ -11,8 +11,40 @@ import { PAGE_API_SOURCE } from "./page-api.js";
  * from the page API; it builds on it for everything else and installs it
  * first, so the fixture's later evaluations find it ready.
  */
+/**
+ * Tracks pending `document.modelContext.waitForToolsUntil()` promises without
+ * installing call recording, so `settle()` respects them even when `record: false`.
+ */
+export const WAIT_TRACKER_SOURCE = String.raw`
+(() => {
+  const marker = "__webmcpWaitTrackerInstalled";
+  let pendingWaits = 0;
+  if (typeof window.__webmcpPendingToolWaits !== "function") {
+    window.__webmcpPendingToolWaits = () => pendingWaits;
+  }
+  function installWaitTracker(mc) {
+    if (!mc || mc[marker]) return;
+    Object.defineProperty(mc, marker, { value: true });
+    const orig = typeof mc.waitForToolsUntil === "function" ? mc.waitForToolsUntil.bind(mc) : null;
+    if (!orig) return;
+    const done = () => {
+      pendingWaits = Math.max(0, pendingWaits - 1);
+    };
+    mc.waitForToolsUntil = (promise) => {
+      const result = orig(promise);
+      pendingWaits++;
+      Promise.resolve(promise).then(done, done);
+      return result;
+    };
+  }
+  const tryInstallWait = () => installWaitTracker(document.modelContext);
+  tryInstallWait();
+  document.addEventListener("DOMContentLoaded", tryInstallWait, { once: true });
+})();`;
+
 export const RECORDER_SOURCE =
   PAGE_API_SOURCE +
+  WAIT_TRACKER_SOURCE +
   String.raw`
 (() => {
   const marker = "__webmcpRecorderInstalled";
@@ -113,19 +145,6 @@ export const RECORDER_SOURCE =
       }
       return r;
     };
-    let pendingWaits = 0;
-    window.__webmcpPendingToolWaits = () => pendingWaits;
-    const origWaitForToolsUntil = typeof mc.waitForToolsUntil === "function" ? mc.waitForToolsUntil.bind(mc) : null;
-    if (origWaitForToolsUntil) {
-      mc.waitForToolsUntil = (promise) => {
-        const result = origWaitForToolsUntil(promise);
-        pendingWaits++;
-        Promise.resolve(promise).finally(() => {
-          pendingWaits = Math.max(0, pendingWaits - 1);
-        });
-        return result;
-      };
-    }
     // The browser fires these for every call it mediates, whoever made it.
     if (typeof mc.addEventListener === "function") {
       for (const [event, type] of [["toolactivated", "activated"], ["toolcancel", "canceled"]]) {

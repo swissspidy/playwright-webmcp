@@ -33,7 +33,7 @@ import { ObservationStore } from "./observations.js";
 import { inPage } from "./page-api.js";
 import { PromptApiHarness } from "./prompt-api.js";
 import { canonicalJson, decodeCdpOutput } from "./protocol.js";
-import { RECORDER_SOURCE } from "./recorder.js";
+import { RECORDER_SOURCE, WAIT_TRACKER_SOURCE } from "./recorder.js";
 import { runSmoke, watchPage, type SmokeOptions } from "./smoke.js";
 import { collectInFrame, collectSnapshot } from "./snapshot.js";
 
@@ -138,6 +138,8 @@ export class WebMCP {
         }
       });
       await this.page.addInitScript(RECORDER_SOURCE);
+    } else {
+      await this.page.addInitScript(WAIT_TRACKER_SOURCE);
     }
     if (this.options.cdp === "auto") await this.attachCdp();
   }

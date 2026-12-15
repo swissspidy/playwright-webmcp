@@ -655,8 +655,8 @@ const median = (xs: number[]) => {
 };
 
 // Claude Opus 5.5 list prices per million tokens; thinking tokens are billed as output.
-// Prompt cache reads are 0.1× input; 5-minute cache writes are 1.25× input.
-const PRICE = { input: 4, cacheRead: 0.4, cacheWrite: 5, output: 20 };
+// Prompt cache reads are 0.05× input ($0.20/M); 5-minute cache writes are 1.25× input ($5/M).
+const PRICE = { input: 4, cacheRead: 0.2, cacheWrite: 5, output: 20 };
 
 const costOf = (r: RunResult) => {
   const cacheRead = r.cacheReadTokens ?? 0;
@@ -685,7 +685,7 @@ function report(tasks: Task[], results: RunResult[], meta: Record<string, unknow
   return [
     `# Code mode benchmark`,
     ``,
-    `Model \`${meta.model}\`, effort \`${meta.effort}\`, ${meta.runs} run(s) per task and arm, ${meta.date}. Medians per run; cost at list prices (cache reads 0.1×, cache writes 1.25× when present).`,
+    `Model \`${meta.model}\`, effort \`${meta.effort}\`, ${meta.runs} run(s) per task and arm, ${meta.date}. Medians per run; cost at list prices (cache reads 0.05×, cache writes 1.25× when present).`,
     ``,
     ...rows,
     ``,
@@ -724,7 +724,7 @@ function suiteReport(tasks: Task[], results: RunResult[], meta: Record<string, u
   return [
     `# Code mode on the webmcp-tools eval suites`,
     ``,
-    `Model \`${meta.model}\`, effort \`${meta.effort}\`, ${meta.runs} run(s) per case and arm, ${meta.date}, against ${meta.demosUrl}. Totals per suite; cost at list prices (cache reads 0.1×, cache writes 1.25× when present).`,
+    `Model \`${meta.model}\`, effort \`${meta.effort}\`, ${meta.runs} run(s) per case and arm, ${meta.date}, against ${meta.demosUrl}. Totals per suite; cost at list prices (cache reads 0.05×, cache writes 1.25× when present).`,
     ``,
     ...(meta.rememberPages
       ? [
