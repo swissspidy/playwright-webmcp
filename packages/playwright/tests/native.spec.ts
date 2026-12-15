@@ -12,8 +12,8 @@ test.describe("Playwright's page.webmcp", () => {
       description: /catalogue/,
       inputSchema: { type: "object", required: ["query"], properties: { query: { type: "string" } } },
     });
-    // page.webmcp is the main frame only; the iframe's tool is on that frame's own webmcp.
-    await expect(page.webmcp).not.toHaveTool("list_reviews");
+    await expect(page.webmcp).not.toHaveTool("checkout");
+    // Child frames also expose their own frame.webmcp (in Chrome 161+, page.webmcp may also include same-origin iframe tools).
     const reviews = page.frames().find((f) => f !== page.mainFrame())!;
     await expect(reviews.webmcp).toHaveTool("list_reviews");
   });

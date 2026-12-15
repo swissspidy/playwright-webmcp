@@ -29,6 +29,7 @@ export interface CdpTool {
   name: string;
   description: string;
   inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
   annotations?: CdpAnnotations;
   frameId: string;
   /** Present for declarative tools. */
@@ -459,6 +460,7 @@ export class CdpCollector {
         name: t.name,
         description: t.description ?? "",
         inputSchema: t.inputSchema,
+        ...(t.outputSchema != null ? { outputSchema: t.outputSchema } : {}),
         annotations: t.annotations,
         frameId: t.frameId,
         backendNodeId: t.backendNodeId,

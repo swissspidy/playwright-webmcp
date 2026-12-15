@@ -10,7 +10,7 @@ The shape is deliberately the same as axe-core: one engine that judges tool defi
 | [`@swissspidy/eslint-plugin-webmcp`](packages/eslint-plugin) | The tool-scoped rules as ESLint rules, run statically against `registerTool()`, `useWebMCP()`, Angular's WebMCP APIs and your own wrappers, and against `<form toolname>` in JSX. Loads in oxlint too. `webmcp.configs.recommended` and done.                                                                |
 | [`@swissspidy/playwright-webmcp`](packages/playwright)       | `test`/`expect` with a `webmcp` fixture: discover tools in every frame, call them, record calls, lint, mock, drive the on-device model, and run evals cases. Runs against the browser's own WebMCP implementation, and ships a reporter that writes suite-wide `tools.json`, `coverage.json` and `TOOLS.md`. |
 | [`@swissspidy/webmcp-audit`](packages/audit)                 | CLI and library that crawls a site, lints every page, calls read-only tools with schema-derived inputs, detects cross-page drift, and diffs against a baseline run. Point it at a URL.                                                                                                                       |
-| [`@swissspidy/webmcp-codemode`](packages/codemode)           | Code mode for WebMCP: the model writes one script that calls a page's tools, run in a QuickJS sandbox that drives Chromium and follows the page across navigations. An MCP server (`npx @swissspidy/webmcp-codemode --url ...`) and a library. Experimental.                                                 |
+| [`@swissspidy/webmcp-codemode`](packages/codemode)           | Code mode for WebMCP: the model writes one script that calls a page's tools, run in a QuickJS sandbox that drives Chromium and follows the page across navigations. An MCP server (`npx -p playwright -p @swissspidy/webmcp-codemode webmcp-codemode --url ...`) and a library. Experimental.                |
 
 ## Which one do I need?
 
@@ -27,6 +27,10 @@ The rule engine is the same in all four; only what feeds it differs. Page-level 
 Everything here runs against the browser's own WebMCP implementation: Playwright's Chromium with `--enable-features=WebMCP`, and Google Chrome Stable and Dev; see [Browsers](#browsers).
 
 ## Quick start
+
+```sh
+npm install -D @swissspidy/playwright-webmcp @playwright/test
+```
 
 ```ts
 import { test, expect } from "@swissspidy/playwright-webmcp";
@@ -126,15 +130,15 @@ Options via `test.use({ webmcpOptions: { record: true, lint: {...}, cdp: "auto" 
 
 Playwright 1.64 added [`page.webmcp` and `frame.webmcp`](https://playwright.dev/docs/api/class-webmcp): `tools()` lists what one frame registered and `callTool(name, input)` runs a tool there. For a quick look at a page's tools that is all you need. The fixture is for what goes beyond that:
 
-|                                                          | `page.webmcp`                                                   | `webmcp` fixture                                                        |
-| -------------------------------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Frames                                                   | One per instance; child frames through their own `frame.webmcp` | Every frame in one snapshot, cross-origin ones included                 |
-| Calls                                                    | Not recorded                                                    | Recorded, whether the test, page script or an agent made them           |
-| Cancellation                                             | No signal                                                       | `signal`, `cancelAfter`, `cancel()`, `ToolCanceledError`                |
-| Waiting for late registration                            | No                                                              | `call()` and `toHaveTool` wait; `settle()`                              |
-| Tool facts                                               | Name, description, parsed schema, three hints                   | Also `source`, `exposedTo`, frame and origin facts, the schema as given |
-| Lint, smoke, contracts, coverage, evals, agents, mocking | No                                                              | Yes                                                                     |
-| Playwright version                                       | 1.64 and later                                                  | 1.49 and later                                                          |
+|                                                          | `page.webmcp`                                                                  | `webmcp` fixture                                                        |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| Frames                                                   | One frame's `getTools()` per instance; cross-origin frames need `frame.webmcp` | Every frame in one snapshot, cross-origin ones included                 |
+| Calls                                                    | Not recorded                                                                   | Recorded, whether the test, page script or an agent made them           |
+| Cancellation                                             | No signal                                                                      | `signal`, `cancelAfter`, `cancel()`, `ToolCanceledError`                |
+| Waiting for late registration                            | No                                                                             | `call()` and `toHaveTool` wait; `settle()`                              |
+| Tool facts                                               | Name, description, parsed schema, three hints                                  | Also `source`, `exposedTo`, frame and origin facts, the schema as given |
+| Lint, smoke, contracts, coverage, evals, agents, mocking | No                                                                             | Yes                                                                     |
+| Playwright version                                       | 1.64 and later                                                                 | 1.49 and later                                                          |
 
 `toHaveTool` and `toPassLint` accept `page.webmcp` and `frame.webmcp` as well, so a test written against the native API can use them without the fixture:
 
@@ -401,21 +405,22 @@ It complements Lighthouse rather than repeating it. Lighthouse's Agentic Browsin
 
 `smoke()` derives inputs from each tool's `inputSchema` and runs them: the required parameters only, all parameters, boundary values (minimum, maximum, maxLength, empty strings and arrays, each enum value), and invalid inputs (missing required, wrong type, out of range, outside enum). Every result is judged:
 
-| Rule                           | Severity | Checks                                                                                                                                                      |
-| ------------------------------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `result-error-on-valid-input`  | error    | A schema-valid call threw or reported an error.                                                                                                             |
-| `result-contains-null`         | error    | Result contains `null` anywhere; Chrome's Prompt API rejects it.                                                                                            |
-| `result-not-serializable`      | error    | Result cannot be JSON serialized.                                                                                                                           |
-| `result-undefined`             | warning  | Tool returned nothing.                                                                                                                                      |
-| `result-too-large`             | warning  | Serialized result above `maxResultChars` (1,500 characters).                                                                                                |
-| `result-slow`                  | warning  | Took longer than `maxDurationMs` (5 s).                                                                                                                     |
-| `result-accepts-invalid-input` | warning  | Invalid input was accepted without an error, or the error came back as a result.                                                                            |
-| `result-string-json`           | info     | Returned JSON as a string rather than an object.                                                                                                            |
-| `result-navigates`             | warning  | The call changed the page URL and the tool declares `readOnlyHint` or no `consequentialHint`.                                                               |
-| `result-writes`                | error    | A tool that declares `readOnlyHint` sent a request other than GET, HEAD or OPTIONS to the page's origin, or to one in `firstPartyOrigins`, during the call. |
-| `result-writes-cross-origin`   | warning  | The same, to any other origin: often the page's analytics, sometimes the tool's backend.                                                                    |
-| `untrusted-content-unmarked`   | error    | Result text reads as an instruction and the tool declares no `untrustedContentHint`.                                                                        |
-| `result-suspicious-content`    | warning  | The same, on a tool that did declare it: the boundary is marked.                                                                                            |
+| Rule                            | Severity | Checks                                                                                                                                                      |
+| ------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `result-error-on-valid-input`   | error    | A schema-valid call threw or reported an error.                                                                                                             |
+| `result-contains-null`          | error    | Result contains `null` anywhere; Chrome's Prompt API rejects it.                                                                                            |
+| `result-not-serializable`       | error    | Result cannot be JSON serialized.                                                                                                                           |
+| `result-undefined`              | warning  | Tool returned nothing.                                                                                                                                      |
+| `result-too-large`              | warning  | Serialized result above `maxResultChars` (1,500 characters).                                                                                                |
+| `result-slow`                   | warning  | Took longer than `maxDurationMs` (5 s).                                                                                                                     |
+| `result-accepts-invalid-input`  | warning  | Invalid input was accepted without an error, or the error came back as a result.                                                                            |
+| `result-string-json`            | info     | Returned JSON as a string rather than an object.                                                                                                            |
+| `result-navigates`              | warning  | The call changed the page URL and the tool declares `readOnlyHint` or no `consequentialHint`.                                                               |
+| `result-writes`                 | error    | A tool that declares `readOnlyHint` sent a request other than GET, HEAD or OPTIONS to the page's origin, or to one in `firstPartyOrigins`, during the call. |
+| `result-writes-cross-origin`    | warning  | The same, to any other origin: often the page's analytics, sometimes the tool's backend.                                                                    |
+| `untrusted-content-unmarked`    | error    | Result text reads as an instruction and the tool declares no `untrustedContentHint`.                                                                        |
+| `result-suspicious-content`     | warning  | The same, on a tool that did declare it: the boundary is marked.                                                                                            |
+| `result-output-schema-mismatch` | error    | Result does not match the tool's declared `outputSchema`.                                                                                                   |
 
 Smoke runs execute real tools. By default only tools annotated read-only (`readOnlyHint`, or `readOnly` as the CDP domain reports it) are exercised; pass `tools: [...]`, a predicate, or `all: true` to widen it. Because that choice rests on the hint, smoke checks it: `result-navigates` watches the URL, and `result-writes` watches every request the browser context sends while the call runs, so a mislabeled tool that POSTs in the background fails in your test suite before the audit calls it on a live site. A request the tool schedules for later (a timer, an idle callback) is out of its sight, and neither is a write that goes over a WebSocket. The rule cannot tell the tool's requests from the page's own, so it goes by where a request went. A write to the page's origin is an error; one to another origin is a warning, since most analytics goes to a third-party host. A backend on another host, such as `https://api.shop.example`, belongs in `firstPartyOrigins` so that writes to it count as errors too. Requests that are not the tool's, such as first-party analytics, go in `ignoreRequests` as globs (`**` matches anything, `*` anything but `/`), regular expressions, or a predicate:
 

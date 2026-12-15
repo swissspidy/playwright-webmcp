@@ -9,6 +9,7 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { CodeMode } from "./codemode.js";
+import { cliToolCallGuard } from "./cli-guard.js";
 import { createMcpServer } from "./mcp.js";
 
 const { values } = parseArgs({
@@ -18,6 +19,8 @@ const { values } = parseArgs({
     headed: { type: "boolean", default: false },
     "executable-path": { type: "string" },
     "allow-origin": { type: "string", multiple: true },
+    "read-only": { type: "boolean", default: false },
+    "deny-consequential": { type: "boolean", default: false },
     "tool-wait": { type: "string" },
     timeout: { type: "string" },
     help: { type: "boolean", short: "h", default: false },
@@ -26,11 +29,17 @@ const { values } = parseArgs({
 
 if (values.help) {
   process.stderr.write(`Usage: webmcp-codemode [--url URL] [--cdp ENDPOINT] [--headed] [--executable-path PATH]
-                       [--allow-origin ORIGIN ...] [--tool-wait MS] [--timeout MS]
+                       [--allow-origin ORIGIN ...] [--read-only] [--deny-consequential]
+                       [--tool-wait MS] [--timeout MS]
 
 Starts an MCP server on stdio with two tools, webmcp_api and webmcp_execute, that let a model run
 JavaScript against the WebMCP tools of the page. Launches Chromium with --enable-features=WebMCP
-unless --cdp attaches to a running browser. --allow-origin limits browser.goto() to the given origins.
+unless --cdp attaches to a running browser.
+
+Safety flags (recommended when attaching to a logged-in profile with --cdp):
+  --allow-origin ORIGIN   Limit browser.goto() to the given origins (repeatable).
+  --read-only             Only allow tools annotated readOnly (and not consequential).
+  --deny-consequential    Block tools annotated consequential.
 `);
   process.exit(0);
 }
@@ -56,12 +65,18 @@ try {
 }
 const toolWaitMs = parseMs("tool-wait", values["tool-wait"]);
 const timeoutMs = parseMs("timeout", values.timeout);
+const onToolCall = cliToolCallGuard({
+  readOnly: values["read-only"],
+  denyConsequential: values["deny-consequential"],
+});
 
 let playwright: typeof import("playwright");
 try {
   playwright = await import("playwright");
 } catch {
-  log("This command needs the `playwright` package: npm install playwright");
+  log(
+    "This command needs the `playwright` package: npm install playwright (or run with `npx -y -p playwright -p @swissspidy/webmcp-codemode webmcp-codemode ...`)",
+  );
   process.exit(1);
 }
 
@@ -81,6 +96,7 @@ try {
   codeMode = await CodeMode.create(page, {
     ...(toolWaitMs !== undefined ? { toolWaitMs } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(onToolCall ? { onToolCall } : {}),
     canNavigate: (u) => (u.protocol === "http:" || u.protocol === "https:") && (!origins || origins.includes(u.origin)),
   });
   log(`ready on ${page.url()} with ${codeMode.registry.list().length} tools`);

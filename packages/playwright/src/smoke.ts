@@ -207,6 +207,7 @@ export async function runSmoke(
         label: generated.label,
         args: generated.args,
         annotations: tool.annotations ?? null,
+        ...(tool.outputSchema != null ? { outputSchema: tool.outputSchema } : {}),
         ok,
         ...(ok ? { result } : { error }),
         durationMs,

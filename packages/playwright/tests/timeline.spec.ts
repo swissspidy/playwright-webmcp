@@ -67,4 +67,35 @@ test.describe("registration timeline", () => {
     const report = await webmcp.timeline();
     expect(report.events.map((e) => e.name).sort()).toEqual(["add_to_cart", "list_reviews", "search_products"]);
   });
+
+  test("settle() waits for document.modelContext.waitForToolsUntil() promises (Chrome 160+)", async ({ page, webmcp }) => {
+    await page.goto("/");
+    const supported = await webmcp.supportsWaitForToolsUntil();
+    expect(typeof supported).toBe("boolean");
+    test.skip(!supported, "needs Chrome 160+ with document.modelContext.waitForToolsUntil()");
+
+    await page.evaluate(() => {
+      const mc = document.modelContext as unknown as {
+        waitForToolsUntil: (p: Promise<unknown>) => void;
+        registerTool: (t: Record<string, unknown>) => Promise<void>;
+      };
+      const ready = new Promise<void>((resolve) => {
+        setTimeout(async () => {
+          await mc.registerTool({
+            name: "awaited_tool",
+            description: "Registered while waitForToolsUntil() is pending.",
+            inputSchema: { type: "object", properties: {} },
+            execute: async () => ({ ok: true }),
+          });
+          resolve();
+        }, 350);
+      });
+      mc.waitForToolsUntil(ready);
+    });
+
+    // quietMs (50ms) is much shorter than the 350ms delay, so settle() only sees awaited_tool
+    // because it waits for the pending waitForToolsUntil() promise.
+    await webmcp.settle({ quietMs: 50, timeoutMs: 2000 });
+    expect((await webmcp.tools()).map((t) => t.name)).toContain("awaited_tool");
+  });
 });

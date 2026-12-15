@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { generateArguments } from "../src/generate.js";
 import { isContentResult, judgeRuns } from "../src/smoke.js";
 import { diffContracts, toContract } from "../src/contract.js";
+import type { PageSnapshot } from "../src/types.js";
 
 const schema = {
   type: "object",
@@ -227,4 +228,68 @@ test("generated inputs are what their labels say", () => {
   assert.ok(!labels.includes("untyped has wrong type"));
   assert.ok(!labels.includes("huge at maxLength"));
   assert.ok(!labels.some((l) => l.startsWith("broken")));
+});
+
+test("toContract and diffContracts track outputSchema changes", () => {
+  const makeSnap = (outputSchema?: Record<string, unknown>): PageSnapshot => ({
+    url: "https://shop.test/",
+    capturedAt: "2026-01-01T00:00:00Z",
+    frames: [],
+    tools: [
+      {
+        name: "search",
+        description: "Search products",
+        inputSchema: { type: "object", properties: {} },
+        ...(outputSchema !== undefined ? { outputSchema } : {}),
+        frame: 0,
+        origin: "https://shop.test",
+        source: "imperative",
+      },
+    ],
+  });
+  const without = toContract(makeSnap());
+  assert.equal("outputSchema" in without.tools[0], false);
+  const withV1 = toContract(makeSnap({ type: "object", properties: { total: { type: "number" } }, required: ["total"] }));
+  const withV1Reordered = toContract(makeSnap({ required: ["total"], properties: { total: { type: "number" } }, type: "object" }));
+  const withV2 = toContract(makeSnap({ type: "object", properties: { total: { type: "string" } }, required: ["total"] }));
+
+  assert.deepEqual(diffContracts(withV1, withV1Reordered), []);
+  assert.deepEqual(
+    diffContracts(without, withV1).map((c) => [c.kind, c.detail]),
+    [["schema-changed", "outputSchema added"]],
+  );
+  assert.deepEqual(
+    diffContracts(withV1, without).map((c) => [c.kind, c.detail]),
+    [["schema-changed", "outputSchema removed"]],
+  );
+  assert.deepEqual(
+    diffContracts(withV1, withV2).map((c) => [c.kind, c.detail]),
+    [["schema-changed", "outputSchema changed"]],
+  );
+});
+
+test("judgeRuns validates tool results against declared outputSchema", () => {
+  const outputSchema = {
+    type: "object",
+    required: ["items", "total"],
+    additionalProperties: false,
+    properties: {
+      items: { type: "array", items: { type: "string" } },
+      total: { type: "integer" },
+    },
+  };
+  const base = { tool: "search", kind: "valid-minimal" as const, label: "minimal", args: {}, ok: true, durationMs: 10, outputSchema };
+  const ids = (result: unknown, schema = outputSchema) => judgeRuns([{ ...base, result, outputSchema: schema }]).findings.map((f) => f.ruleId);
+
+  assert.deepEqual(ids({ items: ["mug"], total: 1 }), []);
+  assert.deepEqual(ids({ content: [{ type: "text", text: JSON.stringify({ items: ["mug"], total: 1 }) }] }), []);
+  assert.deepEqual(ids({ items: ["mug"] }), ["result-output-schema-mismatch"]);
+  assert.deepEqual(ids({ items: [42], total: 1 }), ["result-output-schema-mismatch"]);
+  assert.deepEqual(ids({ items: ["mug"], total: 1.5 }), ["result-output-schema-mismatch"]);
+  assert.deepEqual(ids({ items: ["mug"], total: 1, extra: true }), ["result-output-schema-mismatch"]);
+  // anyOf allows structured error payloads alongside the main shape.
+  const withErrorBranch = {
+    anyOf: [outputSchema, { type: "object", required: ["error"], properties: { error: { type: "string" } } }],
+  };
+  assert.deepEqual(ids({ error: "rate limited" }, withErrorBranch as never), []);
 });

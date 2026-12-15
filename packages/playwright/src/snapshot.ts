@@ -22,6 +22,7 @@ export function toolFromRegistry(tool: CdpTool, origin: string): Omit<ToolSnapsh
     name: tool.name,
     description: tool.description,
     inputSchema: tool.inputSchema ?? null,
+    ...(tool.outputSchema != null ? { outputSchema: tool.outputSchema } : {}),
     annotations: normalizeCdpAnnotations(tool.annotations, declarative),
     origin,
     source: declarative ? "declarative" : "imperative",
@@ -147,6 +148,7 @@ export async function collectSnapshot(page: Page, cdp: CdpCollector | undefined)
       const declarative = native.backendNodeId !== undefined;
       if (native.location) tool.location = native.location;
       if (native.annotations && !tool.annotations) tool.annotations = normalizeCdpAnnotations(native.annotations, declarative);
+      if (native.outputSchema != null && tool.outputSchema === undefined) tool.outputSchema = native.outputSchema;
       if (declarative && tool.source !== "declarative") tool.source = "declarative";
     }
   }

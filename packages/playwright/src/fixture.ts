@@ -507,6 +507,11 @@ export class WebMCP {
     return inPage(this.page, (api) => api.supportsToolEvents()).catch(() => false);
   }
 
+  /** Whether this browser implements `document.modelContext.waitForToolsUntil()` (Chrome 160+). */
+  async supportsWaitForToolsUntil(): Promise<boolean> {
+    return inPage(this.page, (api) => api.supportsWaitForToolsUntil()).catch(() => false);
+  }
+
   private async requireToolEvents(what: string): Promise<void> {
     if (!this.options.record) throw new Error(`${what} needs the recorder (webmcpOptions.record)`);
     if (!(await this.supportsToolEvents()))
@@ -634,6 +639,19 @@ export class WebMCP {
     await this.page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 0))).catch(() => {});
     const quietMs = options.quietMs ?? 150;
     const deadline = Date.now() + (options.timeoutMs ?? 2000);
+    const pendingWaits = async () => {
+      const counts = await Promise.all(
+        this.page.frames().map((f) =>
+          f
+            .evaluate(() => {
+              const fn = (window as unknown as { __webmcpPendingToolWaits?: () => number }).__webmcpPendingToolWaits;
+              return typeof fn === "function" ? fn() : 0;
+            })
+            .catch(() => 0),
+        ),
+      );
+      return counts.reduce((sum, n) => sum + n, 0);
+    };
     const key = async () => {
       const frames = this.page.frames();
       const results = await Promise.all(frames.map((f) => collectInFrame(f, this.cdp?.enabled ? 1000 : 3000)));
@@ -649,8 +667,8 @@ export class WebMCP {
     let previous = await key();
     while (Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, quietMs));
-      const next = await key();
-      if (next === previous) return;
+      const [next, waiting] = await Promise.all([key(), pendingWaits()]);
+      if (waiting === 0 && next === previous) return;
       previous = next;
     }
   }

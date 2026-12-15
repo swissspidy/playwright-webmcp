@@ -4,34 +4,56 @@ import { defineRule, finding, forEachTool, opt, propertySchemas, schemaPropertie
 export const schemaShape = defineRule({
   id: "schema-shape",
   scope: "tool",
-  description: "inputSchema must be an object schema whose `required` entries exist in `properties`.",
+  description:
+    "inputSchema must be an object schema whose `required` entries exist in `properties`; outputSchema, when present, must be a valid schema object whose `required` entries exist in `properties`.",
   severity: "error",
   check: (ctx) =>
     forEachTool(ctx, (tool) => {
+      const out: Finding[] = [];
       const s = tool.inputSchema;
-      if (s === null || s === undefined) return [];
-      if (typeof s !== "object" || Array.isArray(s))
-        return [finding(schemaShape, `inputSchema of "${tool.name}" is not an object.`, { tool: tool.name, frame: tool.frame })];
-      const out = [];
-      if (s.type !== undefined && s.type !== "object")
-        out.push(
-          finding(schemaShape, `inputSchema of "${tool.name}" has type "${String(s.type)}"; tool inputs must be an object.`, {
-            tool: tool.name,
-            frame: tool.frame,
-            path: "/type",
-          }),
-        );
-      const props = schemaProperties(s);
-      if (Array.isArray(s.required)) {
-        for (const r of s.required) {
-          if (typeof r !== "string" || !Object.hasOwn(props, r))
+      if (s !== null && s !== undefined) {
+        if (typeof s !== "object" || Array.isArray(s)) {
+          out.push(finding(schemaShape, `inputSchema of "${tool.name}" is not an object.`, { tool: tool.name, frame: tool.frame }));
+        } else {
+          if (s.type !== undefined && s.type !== "object")
             out.push(
-              finding(schemaShape, `"${String(r)}" is listed as required in "${tool.name}" but is not a property.`, {
+              finding(schemaShape, `inputSchema of "${tool.name}" has type "${String(s.type)}"; tool inputs must be an object.`, {
                 tool: tool.name,
                 frame: tool.frame,
-                path: "/required",
+                path: "/type",
               }),
             );
+          const props = schemaProperties(s);
+          if (Array.isArray(s.required)) {
+            for (const r of s.required) {
+              if (typeof r !== "string" || !Object.hasOwn(props, r))
+                out.push(
+                  finding(schemaShape, `"${String(r)}" is listed as required in "${tool.name}" but is not a property.`, {
+                    tool: tool.name,
+                    frame: tool.frame,
+                    path: "/required",
+                  }),
+                );
+            }
+          }
+        }
+      }
+      const o = tool.outputSchema;
+      if (o !== null && o !== undefined) {
+        if (typeof o !== "object" || Array.isArray(o)) {
+          out.push(finding(schemaShape, `outputSchema of "${tool.name}" is not an object.`, { tool: tool.name, frame: tool.frame }));
+        } else if (Array.isArray(o.required)) {
+          const props = schemaProperties(o);
+          for (const r of o.required) {
+            if (typeof r !== "string" || !Object.hasOwn(props, r))
+              out.push(
+                finding(schemaShape, `"${String(r)}" is listed as required in outputSchema of "${tool.name}" but is not a property.`, {
+                  tool: tool.name,
+                  frame: tool.frame,
+                  path: "/outputSchema/required",
+                }),
+              );
+          }
         }
       }
       return out;
@@ -45,7 +67,7 @@ export const schemaNulls = defineRule({
   severity: "error",
   check: (ctx) =>
     forEachTool(ctx, (tool) => {
-      const out = [];
+      const out: Finding[] = [];
       for (const [path, value] of walk(tool.inputSchema)) {
         if (value === null && path !== "")
           out.push(
@@ -53,6 +75,16 @@ export const schemaNulls = defineRule({
               tool: tool.name,
               frame: tool.frame,
               path,
+            }),
+          );
+      }
+      for (const [path, value] of walk(tool.outputSchema)) {
+        if (value === null && path !== "")
+          out.push(
+            finding(schemaNulls, `outputSchema of "${tool.name}" contains a null literal at ${path}.`, {
+              tool: tool.name,
+              frame: tool.frame,
+              path: `/outputSchema${path}`,
             }),
           );
       }

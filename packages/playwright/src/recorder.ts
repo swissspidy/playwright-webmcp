@@ -113,6 +113,19 @@ export const RECORDER_SOURCE =
       }
       return r;
     };
+    let pendingWaits = 0;
+    window.__webmcpPendingToolWaits = () => pendingWaits;
+    const origWaitForToolsUntil = typeof mc.waitForToolsUntil === "function" ? mc.waitForToolsUntil.bind(mc) : null;
+    if (origWaitForToolsUntil) {
+      mc.waitForToolsUntil = (promise) => {
+        const result = origWaitForToolsUntil(promise);
+        pendingWaits++;
+        Promise.resolve(promise).finally(() => {
+          pendingWaits = Math.max(0, pendingWaits - 1);
+        });
+        return result;
+      };
+    }
     // The browser fires these for every call it mediates, whoever made it.
     if (typeof mc.addEventListener === "function") {
       for (const [event, type] of [["toolactivated", "activated"], ["toolcancel", "canceled"]]) {

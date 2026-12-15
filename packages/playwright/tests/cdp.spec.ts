@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { CdpCollector, type CdpLikeSession } from "../src/cdp.js";
+import { toolFromRegistry } from "../src/snapshot.js";
 import type { RecordedCall } from "@swissspidy/webmcp-lint";
 
 class FakeSession implements CdpLikeSession {
@@ -187,4 +188,24 @@ test("a settled invocation is not canceled when its signal aborts later", async 
 
   controller.abort();
   expect(session.sent.filter((s) => s.method === "WebMCP.cancelInvocation")).toEqual([]);
+});
+
+test("preserves outputSchema through CdpCollector and toolFromRegistry", async () => {
+  const session = new FakeSession();
+  const collector = new CdpCollector(session);
+  await collector.enable();
+  const outputSchema = { type: "object", required: ["id"], properties: { id: { type: "string" } } };
+  session.emit("WebMCP.toolsAdded", {
+    tools: [
+      { name: "create_item", description: "Create item", inputSchema: { type: "object", properties: {} }, outputSchema, frameId: "F1" },
+      { name: "ping", description: "Ping", frameId: "F1" },
+    ],
+  });
+  const created = collector.find("create_item")!;
+  expect(created.outputSchema).toEqual(outputSchema);
+  expect(toolFromRegistry(created, "http://top").outputSchema).toEqual(outputSchema);
+
+  const ping = collector.find("ping")!;
+  expect(ping.outputSchema).toBeUndefined();
+  expect("outputSchema" in toolFromRegistry(ping, "http://top")).toBe(false);
 });

@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
 import { CodeMode, createMcpServer } from "../src/index.js";
+import { cliToolCallGuard } from "../src/cli-guard.js";
 import { FakeSession } from "./fake-session.js";
 
 async function serve() {
@@ -141,4 +142,49 @@ test("a tool redefined under the same name also tells the client to list the too
   await expect.poll(() => replies.filter((m) => m.method === "notifications/tools/list_changed").length).toBe(1);
   input.end();
   await done;
+});
+
+test("cliToolCallGuard enforces --read-only and --deny-consequential", async () => {
+  expect(cliToolCallGuard({})).toBeUndefined();
+
+  const makeSession = async (opts: { readOnly?: boolean; denyConsequential?: boolean }) => {
+    const s = new FakeSession();
+    const cm = await CodeMode.create(s, { toolWaitMs: 50, firstToolWaitMs: 0, onToolCall: cliToolCallGuard(opts) });
+    s.addTools(
+      { name: "read_item", annotations: { readOnly: true } },
+      { name: "unmarked_item" },
+      { name: "delete_item", annotations: { consequential: true } },
+      { name: "contradictory_item", annotations: { readOnly: true, consequential: true } },
+    );
+    s.answer(() => ({ status: "Completed", output: "ok" }));
+    return cm;
+  };
+
+  // --deny-consequential allows readOnly and unmarked tools, blocks consequential ones.
+  const denyCons = await makeSession({ denyConsequential: true });
+  expect((await denyCons.execute("return await tools.read_item({});")).ok).toBe(true);
+  expect((await denyCons.execute("return await tools.unmarked_item({});")).ok).toBe(true);
+  const blockedCons = await denyCons.execute("return await tools.delete_item({});");
+  expect(blockedCons.ok).toBe(false);
+  expect(blockedCons.calls[0]?.outcome).toBe("denied");
+  expect(blockedCons.calls[0]?.error).toContain("--deny-consequential");
+  const blockedBoth = await denyCons.execute("return await tools.contradictory_item({});");
+  expect(blockedBoth.ok).toBe(false);
+  expect(blockedBoth.calls[0]?.outcome).toBe("denied");
+  await denyCons.dispose();
+
+  // --read-only allows only readOnly (and non-consequential) tools.
+  const readOnly = await makeSession({ readOnly: true });
+  expect((await readOnly.execute("return await tools.read_item({});")).ok).toBe(true);
+  const blockedUnmarked = await readOnly.execute("return await tools.unmarked_item({});");
+  expect(blockedUnmarked.ok).toBe(false);
+  expect(blockedUnmarked.calls[0]?.outcome).toBe("denied");
+  expect(blockedUnmarked.calls[0]?.error).toContain("--read-only");
+  const blockedConsRo = await readOnly.execute("return await tools.delete_item({});");
+  expect(blockedConsRo.ok).toBe(false);
+  expect(blockedConsRo.calls[0]?.outcome).toBe("denied");
+  const blockedContradictoryRo = await readOnly.execute("return await tools.contradictory_item({});");
+  expect(blockedContradictoryRo.ok).toBe(false);
+  expect(blockedContradictoryRo.calls[0]?.outcome).toBe("denied");
+  await readOnly.dispose();
 });

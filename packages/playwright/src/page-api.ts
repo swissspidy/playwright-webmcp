@@ -41,6 +41,8 @@ export interface PageApi {
   available(): boolean;
   /** Whether the API fires `toolactivated` and `toolcancel` (Chromium added them after the rest). */
   supportsToolEvents(): boolean;
+  /** Whether the API supports `waitForToolsUntil()` (Chrome 160+). */
+  supportsWaitForToolsUntil(): boolean;
   /** The tools `getTools()` lists in this frame; with `fromOrigins`, also those cross-origin frames expose to it. */
   listTools(options?: { fromOrigins?: string[] }): Promise<PageTool[]>;
   /** The listed tool with this name, if any. */
@@ -147,6 +149,10 @@ export function installPageApi(): void {
     supportsToolEvents: () => {
       const mc = modelContext();
       return Boolean(mc && "ontoolactivated" in mc && "ontoolcancel" in mc);
+    },
+    supportsWaitForToolsUntil: () => {
+      const mc = modelContext() as { waitForToolsUntil?: unknown } | undefined;
+      return Boolean(mc && typeof mc.waitForToolsUntil === "function");
     },
     listTools,
     findTool,

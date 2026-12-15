@@ -527,6 +527,8 @@ interface RunResult {
   lenient?: boolean;
   turns: number;
   inputTokens: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
   outputTokens: number;
   toolCalls: number;
   pageToolCalls: number;
@@ -597,7 +599,11 @@ async function runOnce(
       });
       container = response.container?.id ?? container;
       result.turns++;
-      result.inputTokens += response.usage.input_tokens + (response.usage.cache_read_input_tokens ?? 0) + (response.usage.cache_creation_input_tokens ?? 0);
+      const cacheRead = response.usage.cache_read_input_tokens ?? 0;
+      const cacheCreation = response.usage.cache_creation_input_tokens ?? 0;
+      result.inputTokens += response.usage.input_tokens + cacheRead + cacheCreation;
+      if (cacheRead) result.cacheReadTokens = (result.cacheReadTokens ?? 0) + cacheRead;
+      if (cacheCreation) result.cacheCreationTokens = (result.cacheCreationTokens ?? 0) + cacheCreation;
       result.outputTokens += response.usage.output_tokens;
       result.stop = response.stop_reason ?? "";
       messages.push({ role: "assistant", content: response.content });
@@ -649,7 +655,16 @@ const median = (xs: number[]) => {
 };
 
 // Claude Opus 5.5 list prices per million tokens; thinking tokens are billed as output.
-const PRICE = { input: 4, output: 20 };
+// Prompt cache reads are 0.1× input; 5-minute cache writes are 1.25× input.
+const PRICE = { input: 4, cacheRead: 0.4, cacheWrite: 5, output: 20 };
+
+const costOf = (r: RunResult) => {
+  const cacheRead = r.cacheReadTokens ?? 0;
+  const cacheCreation = r.cacheCreationTokens ?? 0;
+  const uncached = Math.max(0, r.inputTokens - cacheRead - cacheCreation);
+  return (uncached * PRICE.input + cacheRead * PRICE.cacheRead + cacheCreation * PRICE.cacheWrite + r.outputTokens * PRICE.output) / 1e6;
+};
+const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
 function report(tasks: Task[], results: RunResult[], meta: Record<string, unknown>): string {
   if (tasks.some((t) => t.group)) return suiteReport(tasks, results, meta);
@@ -661,7 +676,7 @@ function report(tasks: Task[], results: RunResult[], meta: Record<string, unknow
     for (const arm of ARMS) {
       const rs = results.filter((r) => r.task === task.id && r.arm === arm.id);
       if (!rs.length) continue;
-      const cost = rs.map((r) => (r.inputTokens * PRICE.input + r.outputTokens * PRICE.output) / 1e6);
+      const cost = rs.map(costOf);
       rows.push(
         `| ${task.id} | ${arm.id} | ${rs.filter((r) => r.success).length}/${rs.length} | ${median(rs.map((r) => r.turns))} | ${median(rs.map((r) => r.inputTokens)).toLocaleString("en")} | ${median(rs.map((r) => r.outputTokens)).toLocaleString("en")} | $${median(cost).toFixed(3)} | ${median(rs.map((r) => r.seconds))} |`,
       );
@@ -670,7 +685,7 @@ function report(tasks: Task[], results: RunResult[], meta: Record<string, unknow
   return [
     `# Code mode benchmark`,
     ``,
-    `Model \`${meta.model}\`, effort \`${meta.effort}\`, ${meta.runs} run(s) per task and arm, ${meta.date}. Medians per run; cost at list prices without prompt caching.`,
+    `Model \`${meta.model}\`, effort \`${meta.effort}\`, ${meta.runs} run(s) per task and arm, ${meta.date}. Medians per run; cost at list prices (cache reads 0.1×, cache writes 1.25× when present).`,
     ``,
     ...rows,
     ``,
@@ -678,9 +693,6 @@ function report(tasks: Task[], results: RunResult[], meta: Record<string, unknow
     ``,
   ].join("\n");
 }
-
-const costOf = (r: RunResult) => (r.inputTokens * PRICE.input + r.outputTokens * PRICE.output) / 1e6;
-const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
 /** Eval suites: totals per suite and arm, then every case. */
 function suiteReport(tasks: Task[], results: RunResult[], meta: Record<string, unknown>): string {
@@ -712,7 +724,7 @@ function suiteReport(tasks: Task[], results: RunResult[], meta: Record<string, u
   return [
     `# Code mode on the webmcp-tools eval suites`,
     ``,
-    `Model \`${meta.model}\`, effort \`${meta.effort}\`, ${meta.runs} run(s) per case and arm, ${meta.date}, against ${meta.demosUrl}. Totals per suite; cost at list prices without prompt caching.`,
+    `Model \`${meta.model}\`, effort \`${meta.effort}\`, ${meta.runs} run(s) per case and arm, ${meta.date}, against ${meta.demosUrl}. Totals per suite; cost at list prices (cache reads 0.1×, cache writes 1.25× when present).`,
     ``,
     ...(meta.rememberPages
       ? [

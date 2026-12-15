@@ -24,25 +24,27 @@ return { product, cart: await tools.get_cart() };
 ## As an MCP server
 
 ```sh
-npx @swissspidy/webmcp-codemode --url https://shop.example --allow-origin https://shop.example
-npx @swissspidy/webmcp-codemode --cdp http://localhost:9222   # attach to a running Chrome
+npx -y -p playwright -p @swissspidy/webmcp-codemode webmcp-codemode --url https://shop.example --allow-origin https://shop.example
+npx -y -p playwright -p @swissspidy/webmcp-codemode webmcp-codemode --cdp http://localhost:9222 --deny-consequential   # attach to a running Chrome
 ```
 
-This launches Chromium with `--enable-features=WebMCP` (it needs the `playwright` package) and serves two tools on stdio:
+`playwright` is an optional peer dependency (so browser extension bundles don't pull it in), which is why standalone `npx` needs `-p playwright` unless `playwright` is already installed in your project.
+
+This launches Chromium with `--enable-features=WebMCP` and serves two tools on stdio:
 
 | Tool             | What it does                                                                                                                                                                                                                                                                              |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `webmcp_api`     | TypeScript declarations for the current page's tools, plus the `browser` helpers. The description of `webmcp_execute` already holds them as of the last `tools/list`, and the server sends `notifications/tools/list_changed` when the page's tools change, so a model rarely needs this. |
 | `webmcp_execute` | Runs a script. Returns the script's result, console output, every tool call with its outcome and duration, and any navigation and tool-list change. When the tools changed, it also returns the updated `tools` declaration.                                                              |
 
-Flags: `--headed`, `--executable-path`, `--allow-origin` (repeatable; limits the URLs `browser.goto()` may request), `--tool-wait <ms>`, `--timeout <ms>`.
+Flags: `--headed`, `--executable-path`, `--allow-origin` (repeatable; limits the URLs `browser.goto()` may request), `--read-only` (only allow tools annotated `readOnly` and not `consequential`), `--deny-consequential` (block tools annotated `consequential`), `--tool-wait <ms>`, `--timeout <ms>`.
 
 ### Adding it to an MCP client
 
 Claude Code:
 
 ```sh
-claude mcp add webmcp-codemode -- npx -y @swissspidy/webmcp-codemode --url https://shop.example --allow-origin https://shop.example
+claude mcp add webmcp-codemode -- npx -y -p playwright -p @swissspidy/webmcp-codemode webmcp-codemode --url https://shop.example --allow-origin https://shop.example
 ```
 
 Clients configured with JSON (Claude Desktop, a project's `.mcp.json`, and most others):
@@ -54,7 +56,11 @@ Clients configured with JSON (Claude Desktop, a project's `.mcp.json`, and most 
       "command": "npx",
       "args": [
         "-y",
+        "-p",
+        "playwright",
+        "-p",
         "@swissspidy/webmcp-codemode",
+        "webmcp-codemode",
         "--url",
         "https://shop.example",
         "--allow-origin",
@@ -65,7 +71,7 @@ Clients configured with JSON (Claude Desktop, a project's `.mcp.json`, and most 
 }
 ```
 
-To drive a Chrome you can watch and log in to, start it with `--remote-debugging-port=9222 --enable-features=WebMCP --user-data-dir=<a dedicated directory>` and pass `--cdp http://localhost:9222` instead of `--url`. Chrome 136 and later only allows remote debugging with a profile directory other than the default one; log in to sites in that dedicated profile.
+To drive a Chrome you can watch and log in to, start it with `--remote-debugging-port=9222 --enable-features=WebMCP --user-data-dir=<a dedicated directory>` and pass `--cdp http://localhost:9222` instead of `--url`. Chrome 136 and later only allows remote debugging with a profile directory other than the default one; log in to sites in that dedicated profile. Because the CLI runs without an interactive approval prompt, pass `--read-only` or `--deny-consequential` (and `--allow-origin`) when attaching to a logged-in profile.
 
 ### What the model gets back
 
@@ -377,23 +383,24 @@ Code mode pays off when a script can reduce a large tool result before the model
 
 `--big` runs seven bigger tasks on the deployed [webmcp-tools](https://github.com/GoogleChromeLabs/webmcp-tools) demos. They need many dependent calls or large tool results, for example 240 seeded spreadsheet rows read in pages, or a 64×64 canvas to transform. A third arm, `ptc`, gives the same page tools to Anthropic's [programmatic tool calling](https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling): Claude writes Python in the API's code execution container, and each tool call from that code comes back to the client to run on the page.
 
-The table shows medians of 3 runs per cell, with the same model and settings as above (results: [classic and code mode](../../examples/codemode-bench/results/2026-11-22T21-50-00-281Z.md), [ptc](../../examples/codemode-bench/results/2026-11-22T22-28-14-646Z.md)). The ptc column leaves out code execution container time.
+The table shows medians of 3 runs per cell, with the same model and settings as above (results: [classic and code mode](../../examples/codemode-bench/results/2026-11-22T21-50-00-281Z.md), [ptc](../../examples/codemode-bench/results/2026-11-22T22-28-14-646Z.md)). The ptc column leaves out code execution container time. Note that these recorded runs priced cached input tokens at the full uncached list price (now fixed in `bench.ts`), so prompt caching narrows multi-turn input cost differences while the latency and navigation wins remain.
 
-| Task                                              | Classic          | Code mode            | ptc                   |
-| ------------------------------------------------- | ---------------- | -------------------- | --------------------- |
-| Best region in Q2, over 240 rows read in pages    | $0.331           | **$0.173**           | $0.191                |
-| A sorted summary sheet from the same rows         | $0.680           | **$0.228**           | $0.385                |
-| Label all 240 rows by revenue                     | $0.179           | **$0.167**           | $0.245                |
-| Count one colour on a 64×64 canvas                | $0.145           | **$0.131**           | $0.156                |
-| Mirror the left half of the canvas onto the right | $0.296           | **$0.141**           | $0.214                |
-| A total over about 8 KB of search results         | **$0.021**       | $0.071               | $0.081                |
-| Add every matching product to the cart            | **$0.060**       | $0.090               | $0.220, failed 3 of 3 |
-| **Total for 21 runs**                             | $5.09, 21 passed | **$2.96, 21 passed** | $4.56, 18 passed      |
+| Task                                              | Classic           | Code mode               | ptc                  |
+| ------------------------------------------------- | ----------------- | ----------------------- | -------------------- |
+| Best region in Q2, over 240 rows read in pages    | $0.331, 26.9 s    | **$0.173, 9.0 s**       | $0.191, 17.6 s       |
+| A sorted summary sheet from the same rows         | $0.680, 34.1 s    | **$0.228, 13.7 s**      | $0.385, 44.7 s       |
+| Label all 240 rows by revenue                     | $0.179, 13.3 s    | **$0.167**, 14.6 s      | $0.245, 43.2 s       |
+| Count one colour on a 64×64 canvas                | $0.145, 16.6 s    | **$0.131, 6.6 s**       | $0.156, 9.1 s        |
+| Mirror the left half of the canvas onto the right | $0.296, 29.1 s    | **$0.141, 8.4 s**       | $0.214, 20.9 s       |
+| A total over about 8 KB of search results         | **$0.021, 5.0 s** | $0.071, 7.3 s           | $0.081, 8.9 s        |
+| Add every matching product to the cart            | **$0.060**, 9.8 s | $0.090, **7.5 s** (3/3) | $0.220, 22.7 s (0/3) |
+| **Total for 21 runs**                             | $5.09, 21/21 pass | **$2.96, 21/21 pass**   | $4.56, 18/21 pass    |
 
-Two things explain the ptc column:
+Three things explain the results:
 
-- **Round trips:** each call from the container is a separate API request that resends the conversation. The sorted summary took 19 requests, and labelling the rows took 22.
-- **Navigation:** the container knows only the tools listed in the request. The add-to-cart tool appears only after a search, so ptc scripts could not add anything. Code mode waits for a tool that the next page registers.
+- **Latency and round trips:** each call from the ptc container is a separate API request that resends the conversation (19 requests for the sorted summary, 22 for labelling rows). Code mode runs the whole loop locally in QuickJS, cutting wall-clock time by 2–3× on multi-step tasks (e.g. 9.0 s vs. 26.9 s classic / 17.6 s ptc on Q2 analysis; 8.4 s vs. 29.1 s / 20.9 s on canvas mirroring).
+- **Navigation (3/3 vs. 0/3):** the ptc container knows only the tools listed in the request. On `shop-cart`, the add-to-cart tool appears only after a search/navigation, so ptc failed 0/3 while code mode waited for the new page's tools and passed 3/3 (and in 7.5 s vs. 9.8 s classic).
+- **Cached token pricing:** prompt caching reduces the per-turn input token cost of repeated prefixes, but does not eliminate the extra round-trip latency or the navigation limitation.
 
 ## Limits of the prototype
 

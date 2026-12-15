@@ -10,6 +10,7 @@ export interface ContractTool {
   title?: string;
   description: string;
   inputSchema: JsonSchema | null;
+  outputSchema?: JsonSchema | null;
   annotations?: Record<string, unknown>;
   source: ToolSource;
   origin: string;
@@ -78,6 +79,7 @@ export function toContract(snapshot: PageSnapshot): ToolContract {
       title: t.title,
       description: t.description ?? "",
       inputSchema: (sortKeys(t.inputSchema ?? null) as JsonSchema | null) ?? null,
+      ...(t.outputSchema != null ? { outputSchema: sortKeys(t.outputSchema) as JsonSchema } : {}),
       annotations: contractAnnotations(t),
       source: t.source,
       origin: t.origin,
@@ -114,6 +116,15 @@ function schemaChanges(tool: string, before: JsonSchema | null, after: JsonSchem
   return out;
 }
 
+function outputSchemaChanges(tool: string, before: JsonSchema | null | undefined, after: JsonSchema | null | undefined): ContractChange[] {
+  const bNorm = before ?? null;
+  const aNorm = after ?? null;
+  if (JSON.stringify(sortKeys(bNorm)) === JSON.stringify(sortKeys(aNorm))) return [];
+  if (bNorm === null) return [{ kind: "schema-changed", tool, detail: "outputSchema added" }];
+  if (aNorm === null) return [{ kind: "schema-changed", tool, detail: "outputSchema removed" }];
+  return [{ kind: "schema-changed", tool, detail: "outputSchema changed" }];
+}
+
 function groupByKey(tools: ContractTool[]): Map<string, ContractTool[]> {
   const map = new Map<string, ContractTool[]>();
   for (const t of tools) {
@@ -133,6 +144,7 @@ function diffTool(prev: ContractTool, t: ContractTool): ContractChange[] {
   if ((prev.title ?? "") !== (t.title ?? "")) out.push({ kind: "title-changed", tool: t.name, detail: `"${prev.title ?? ""}" -> "${t.title ?? ""}"` });
   if (prev.description !== t.description) out.push({ kind: "description-changed", tool: t.name, detail: `"${prev.description}" -> "${t.description}"` });
   out.push(...schemaChanges(t.name, prev.inputSchema, t.inputSchema));
+  out.push(...outputSchemaChanges(t.name, prev.outputSchema, t.outputSchema));
   if (JSON.stringify(sortKeys(prev.annotations ?? null)) !== JSON.stringify(sortKeys(t.annotations ?? null)))
     out.push({ kind: "annotations-changed", tool: t.name, detail: "annotations changed" });
   if (prev.source !== t.source) out.push({ kind: "source-changed", tool: t.name, detail: `${prev.source} -> ${t.source}` });

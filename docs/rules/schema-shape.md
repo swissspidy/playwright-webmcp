@@ -4,7 +4,7 @@
 
 **Tool rule** · `error` · on by default
 
-inputSchema must be an object schema whose `required` entries exist in `properties`.
+inputSchema must be an object schema whose `required` entries exist in `properties`; outputSchema, when present, must be a valid schema object whose `required` entries exist in `properties`.
 
 A tool rule judges one tool from its own definition, so it runs everywhere: `lint()`, `lintTools()`, the CLI, the Playwright fixture, the audit crawler and the ESLint plugin.
 

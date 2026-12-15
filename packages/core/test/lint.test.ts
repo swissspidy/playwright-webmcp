@@ -397,3 +397,35 @@ test("an option that takes one of a set of values rejects anything else", () => 
   );
   assert.equal(lint(tools, { rules: { "tool-name-style": { style: "snake_case" } } }).findings.filter((f) => f.ruleId === "tool-name-style").length, 1);
 });
+
+test("schema-shape and schema-no-null-literals check outputSchema", () => {
+  const badShape = lint(
+    snap([
+      {
+        name: "search",
+        outputSchema: { type: "object", properties: { items: { type: "array" } }, required: ["missing_key"] },
+      },
+    ]),
+  );
+  assert.ok(badShape.findings.some((f) => f.ruleId === "schema-shape" && f.path === "/outputSchema/required"));
+
+  const notObj = lint(snap([{ name: "search", outputSchema: ["bad"] as never }]));
+  assert.ok(notObj.findings.some((f) => f.ruleId === "schema-shape" && f.message.includes("outputSchema")));
+
+  const withNull = lint(
+    snap([
+      {
+        name: "search",
+        outputSchema: { type: "object", properties: { total: { type: "number", default: null } } },
+      },
+    ]),
+  );
+  assert.ok(withNull.findings.some((f) => f.ruleId === "schema-no-null-literals" && f.path === "/outputSchema/properties/total/default"));
+
+  // Non-object outputSchema (e.g. boolean or array) is allowed by WebMCP.
+  const boolOut = lint(snap([{ name: "check", outputSchema: { type: "boolean" } }]));
+  assert.deepEqual(
+    boolOut.findings.filter((f) => f.ruleId === "schema-shape" || f.ruleId === "schema-no-null-literals"),
+    [],
+  );
+});
