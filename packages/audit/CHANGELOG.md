@@ -1,5 +1,13 @@
 # @swissspidy/webmcp-audit
 
+## 0.5.3
+
+### Patch Changes
+
+- Updated dependencies [[`af7c454`](https://github.com/swissspidy/playwright-webmcp/commit/af7c45478507b44d6adfa18562bdcd47d848eada)]:
+  - @swissspidy/webmcp-lint@0.5.3
+  - @swissspidy/playwright-webmcp@0.5.3
+
 ## 0.5.2
 
 ### Patch Changes

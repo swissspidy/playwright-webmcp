@@ -1,5 +1,13 @@
 # @swissspidy/playwright-webmcp
 
+## 0.5.3
+
+### Patch Changes
+
+- [#134](https://github.com/swissspidy/playwright-webmcp/pull/134) [`af7c454`](https://github.com/swissspidy/playwright-webmcp/commit/af7c45478507b44d6adfa18562bdcd47d848eada) Thanks [@rajudandigam](https://github.com/rajudandigam)! - Preserve declared `outputSchema` from page tool descriptors through snapshots and the Playwright reporter's `tools.json` (including nested schemas, undeclared `null`, and explicit `{}`).
+- Updated dependencies [[`af7c454`](https://github.com/swissspidy/playwright-webmcp/commit/af7c45478507b44d6adfa18562bdcd47d848eada)]:
+  - @swissspidy/webmcp-lint@0.5.3
+
 ## 0.5.2
 
 ### Patch Changes
