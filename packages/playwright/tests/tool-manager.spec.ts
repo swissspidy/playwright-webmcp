@@ -86,3 +86,41 @@ test.describe("window.toolManager", () => {
     expect((await webmcp.tools()).map((t) => t.name)).toContain("tm_awaited");
   });
 });
+
+test.describe("direct tool.execute() fallback (without modelContext.executeTool)", () => {
+  test.use({ webmcpOptions: { cdp: "never" } });
+
+  test("preserves string results verbatim and records fixture calls once", async ({ page, webmcp }) => {
+    await page.addInitScript(() => {
+      // Simulate the #375/#408 API shape: window.toolManager + window.getTools() + tool.execute(), no document.modelContext.
+      const registered: Array<{ name: string; execute: (input?: Record<string, unknown>, opts?: { signal?: AbortSignal }) => Promise<unknown> }> = [];
+      Object.defineProperty(document, "modelContext", { value: undefined, configurable: true });
+      Object.defineProperty(window, "toolManager", {
+        value: {
+          registerTool: async (tool: { name: string; execute: (input?: Record<string, unknown>, opts?: { signal?: AbortSignal }) => Promise<unknown> }) => {
+            registered.push(tool);
+          },
+        },
+        configurable: true,
+      });
+      Object.defineProperty(window, "getTools", {
+        value: async () => registered.map((t) => ({ name: t.name, description: "Echo input.", inputSchema: { type: "object" }, execute: t.execute })),
+        configurable: true,
+      });
+    });
+
+    await page.goto("/");
+    await page.evaluate(async () => {
+      const tm = (window as unknown as { toolManager: ToolManagerLike }).toolManager;
+      await tm.registerTool({
+        name: "echo_raw",
+        execute: async (args: { value: unknown }) => args.value,
+      });
+    });
+
+    expect(await webmcp.call("echo_raw", { value: "123" })).toBe("123");
+    expect(await webmcp.call("echo_raw", { value: "null" })).toBe("null");
+    expect(await webmcp.call("echo_raw", { value: "undefined" })).toBe("undefined");
+    expect(webmcp.calls().filter((c) => c.name === "echo_raw")).toHaveLength(3);
+  });
+});

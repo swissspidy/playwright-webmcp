@@ -509,9 +509,11 @@ test("valid-event-name", () => {
       `window.toolManager.addEventListener("toolactivated", f)`,
       `const tm = window.toolManager; tm.addEventListener("toolcancel", f); tm.ontoolactivated = f;`,
       `el.addEventListener("click", f)`,
-      // Any other receiver may fire its own tool* events.
+      // Any other receiver may fire its own tool* events, including custom .toolManager properties.
       `widget.addEventListener("toolupdate", f)`,
       `widget.ontoolupdate = f`,
+      `app.toolManager.addEventListener("toolupdate", f)`,
+      `this.toolManager.ontoolchanged = f`,
     ],
     invalid: [
       {
@@ -524,7 +526,8 @@ test("valid-event-name", () => {
         code: `window.toolManager.addEventListener("toolchange", f)`,
         errors: [{ messageId: "unknown", data: { name: "toolchange", target: "ToolManager", events: "toolactivated, toolcancel" } }],
       },
-      { code: `const tm = window.toolManager; tm.removeEventListener("toolcanceled", f)`, errors: [{ messageId: "unknown" }] },
+      { code: `globalThis.toolManager.addEventListener("toolchange", f)`, errors: [{ messageId: "unknown" }] },
+      { code: `const tm = self.toolManager; tm.removeEventListener("toolcanceled", f)`, errors: [{ messageId: "unknown" }] },
       { code: `const tm = window?.toolManager; tm.ontoolchanged = f`, errors: [{ messageId: "unknown" }] },
     ],
   });
@@ -1238,10 +1241,31 @@ test("window.toolManager ToolManagerTool with naturalLanguageProperties", () => 
   tester.run("navigation-consequential", plugin.rules["navigation-consequential"], {
     valid: [
       `window.toolManager.registerTool({ name: "go", naturalLanguageProperties: { description: "Go.", inputSchema: { type: "object", properties: {} }, outputSchema: { type: "object", properties: {} }, annotations: { consequentialHint: true } }, execute() { location.assign("/next"); } });`,
+      // Dynamic naturalLanguageProperties must not be treated as missing annotations.
+      `export const tool = { name: "go", naturalLanguageProperties: getProperties(), execute() { location.assign("/next"); } };`,
     ],
     invalid: [
       {
         code: `window.toolManager.registerTool({ name: "go", naturalLanguageProperties: { description: "Go.", inputSchema: { type: "object", properties: {} }, outputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } }, execute() { location.assign("/next"); } });`,
+        errors: 1,
+      },
+    ],
+  });
+  // Nested spreads do not suppress outer name validation, and duplicate naturalLanguageProperties replace earlier ones.
+  tester.run("tool-name-valid", plugin.rules["tool-name-valid"], {
+    valid: [],
+    invalid: [
+      {
+        code: `window.toolManager.registerTool({ name: "Bad Name", naturalLanguageProperties: { ...metadata }, execute() {} });`,
+        errors: 1,
+      },
+    ],
+  });
+  tester.run("description-missing", plugin.rules["description-missing"], {
+    valid: [],
+    invalid: [
+      {
+        code: `window.toolManager.registerTool({ name: "search", naturalLanguageProperties: { description: "An existing description." }, naturalLanguageProperties: {}, execute() {} });`,
         errors: 1,
       },
     ],

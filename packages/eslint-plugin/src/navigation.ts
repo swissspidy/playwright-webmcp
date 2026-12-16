@@ -203,7 +203,9 @@ export const navigationConsequential: ESLintRule.RuleModule = {
       if (!execute) return;
       const fn = functionOf(execute.value as Node, resolve, context.sourceCode);
       if (!fn) return;
-      const nl = naturalLanguageObject(obj, resolve) ?? obj;
+      const resolvedNl = naturalLanguageObject(obj, resolve);
+      if (resolvedNl === DYNAMIC) return;
+      const nl = resolvedNl ?? obj;
       if (nl !== obj && nl.properties.some((p) => p.type !== "Property")) return;
       const annotationsProp = findProperty(nl, "annotations");
       const annotations = annotationsProp ? staticValue(annotationsProp.value as Node, resolve) : undefined;

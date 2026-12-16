@@ -54,6 +54,14 @@ export const RECORDER_SOURCE =
   const marker = "__webmcpRecorderInstalled";
   const pageApi = window.__webmcpPage;
   const suppressCounts = Object.create(null);
+  Object.defineProperty(window, "__webmcpSuppress", {
+    value(name, delta) {
+      if (!name) return;
+      suppressCounts[name] = (suppressCounts[name] || 0) + delta;
+      if (suppressCounts[name] <= 0) delete suppressCounts[name];
+    },
+    configurable: true,
+  });
   function report(entry) {
     try {
       const fn = window.__webmcpReport;

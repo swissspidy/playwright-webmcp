@@ -151,14 +151,17 @@ const NL_FIELDS = ["title", "description", "inputSchema", "annotations"] as cons
 const TOOL_FIELDS = ["name", ...NL_FIELDS] as const;
 
 /**
- * The `naturalLanguageProperties` object literal on a `ToolManagerTool`, if
- * present and statically an object; otherwise undefined.
+ * The `naturalLanguageProperties` object literal on a `ToolManagerTool`:
+ * - `undefined` when the property is absent (flat `ModelContextTool` shape),
+ * - `DYNAMIC` when the property is present but cannot be resolved to an object literal,
+ * - the `ObjectExpression` when statically known.
  */
-export function naturalLanguageObject(obj: ESTree.ObjectExpression, resolve: Resolver = identity): ESTree.ObjectExpression | undefined {
+export function naturalLanguageObject(obj: ESTree.ObjectExpression, resolve: Resolver = identity): ESTree.ObjectExpression | typeof DYNAMIC | undefined {
   const prop = findProperty(obj, "naturalLanguageProperties");
-  if (!prop || prop.method || prop.kind !== "init") return undefined;
+  if (!prop) return undefined;
+  if (prop.method || prop.kind !== "init") return DYNAMIC;
   const n = unwrap(resolve(prop.value as Node));
-  return n.type === "ObjectExpression" ? n : undefined;
+  return n.type === "ObjectExpression" ? n : DYNAMIC;
 }
 
 export interface ExposedTo {
@@ -179,27 +182,41 @@ export function toolFromObject(obj: ESTree.ObjectExpression, exposedTo: ExposedT
   const definition: ToolDefinitionLike = Object.assign(Object.create(null), { name: "" });
   const record = definition as Record<string, unknown>;
   const dynamic = new Set<string>();
+  const markNestedDynamic = () => {
+    for (const field of NL_FIELDS) {
+      dynamic.add(field);
+      delete record[field];
+    }
+  };
+  const resetNested = () => {
+    for (const field of NL_FIELDS) {
+      dynamic.delete(field);
+      delete record[field];
+    }
+  };
   const readProps = (target: ESTree.ObjectExpression, allowed: readonly string[]) => {
+    const isOuter = target === obj;
     // Later properties override earlier ones, as they do at runtime.
     for (const prop of target.properties) {
       if (prop.type !== "Property") {
-        dynamic.add("*");
+        if (isOuter) dynamic.add("*");
+        else markNestedDynamic();
         continue;
       }
       const key = propertyKey(prop);
       if (key === undefined) {
-        dynamic.add("*");
+        if (isOuter) dynamic.add("*");
+        else markNestedDynamic();
         continue;
       }
-      if (target === obj && key === "naturalLanguageProperties") {
+      if (isOuter && key === "naturalLanguageProperties") {
+        // A later naturalLanguageProperties replaces any earlier one completely.
+        resetNested();
         const inner = prop.method || prop.kind !== "init" ? undefined : unwrap(resolve(prop.value as Node));
         if (inner && inner.type === "ObjectExpression") {
           readProps(inner, NL_FIELDS);
         } else {
-          for (const field of NL_FIELDS) {
-            dynamic.add(field);
-            delete record[field];
-          }
+          markNestedDynamic();
         }
         continue;
       }

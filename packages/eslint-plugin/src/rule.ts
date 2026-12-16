@@ -9,7 +9,7 @@
 import type { Rule as ESLintRule } from "eslint";
 import type * as ESTree from "estree";
 import { snapshotFromTools, type Finding, type PageSnapshot, type Rule as LintRule } from "@swissspidy/webmcp-lint";
-import { findProperty, naturalLanguageObject, nodeAtPath, toolFromObject, unwrap, type ExtractedTool, type Resolver } from "./extract.js";
+import { DYNAMIC, findProperty, naturalLanguageObject, nodeAtPath, toolFromObject, unwrap, type ExtractedTool, type Resolver } from "./extract.js";
 import { discoverTools, mutates } from "./discover.js";
 import { formTool, type ExtractedForm, type JSXElementNode } from "./jsx.js";
 import { ruleDocsUrl } from "./docs-url.js";
@@ -85,7 +85,8 @@ function optionSchema(rule: LintRule): ESLintRule.RuleMetaData["schema"] {
 
 function locate(tool: ExtractedTool, finding: Finding, resolve: Resolver): ESTree.Node {
   if (EXPOSED_TO_RULES.has(finding.ruleId) && tool.exposedToNode) return tool.exposedToNode;
-  const nl = naturalLanguageObject(tool.node, resolve) ?? tool.node;
+  const resolvedNl = naturalLanguageObject(tool.node, resolve);
+  const nl = resolvedNl && resolvedNl !== DYNAMIC ? resolvedNl : tool.node;
   // Findings on `title` and `annotations` carry the field as their path.
   const field = toolField(finding);
   if (field) {

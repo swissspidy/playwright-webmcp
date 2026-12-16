@@ -136,15 +136,18 @@ export const noInterpolatedText: ESLintRule.RuleModule = {
 
     /** Tool text in an object literal: the three top-level fields plus each parameter description (nested included). */
     const checkObject = (obj: ESTree.ObjectExpression, label: (field: string) => string) => {
-      const nl = naturalLanguageObject(obj, resolve) ?? obj;
+      const resolvedNl = naturalLanguageObject(obj, resolve);
+      const nl = resolvedNl === DYNAMIC ? undefined : (resolvedNl ?? obj);
       for (const [field, what] of Object.entries(FIELDS)) {
         if (!fields.has(field)) continue;
-        const prop = findProperty(field === "name" ? obj : nl, field);
+        const target = field === "name" ? obj : nl;
+        if (!target) continue;
+        const prop = findProperty(target, field);
         if (!prop || prop.value.type === "AssignmentPattern") continue;
         const found = interpolationOf(prop.value as ESTree.Node, resolve);
         if (found) report(found.node, found.shape, what, label(field));
       }
-      if (!fields.has("parameters")) return;
+      if (!fields.has("parameters") || !nl) return;
       const schema = findProperty(nl, "inputSchema");
       if (!schema || schema.value.type === "AssignmentPattern") return;
       const inner = unwrap(resolve(schema.value as ESTree.Node));

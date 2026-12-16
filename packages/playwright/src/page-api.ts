@@ -139,15 +139,21 @@ export function installPageApi(): void {
         signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
       }
       const toolExecute = (tool as unknown as { execute?: (input?: Record<string, unknown>, opts?: { signal?: AbortSignal }) => Promise<unknown> }).execute;
-      let raw: unknown;
       if (mc && typeof mc.executeTool === "function") {
-        raw = await mc.executeTool(tool, args, { __playwrightWebmcp: true, ...(signal ? { signal } : {}) } as never);
-      } else if (typeof toolExecute === "function") {
-        raw = await toolExecute.call(tool, args, signal ? { signal } : {});
-      } else {
-        return { ok: false, error: "No WebMCP executeTool() API in this frame" };
+        const raw: unknown = await mc.executeTool(tool, args, { __playwrightWebmcp: true, ...(signal ? { signal } : {}) } as never);
+        return { ok: true, result: decodeResult(raw) };
       }
-      return { ok: true, result: decodeResult(raw) };
+      if (typeof toolExecute === "function") {
+        const suppress = (window as unknown as { __webmcpSuppress?: (toolName: string, delta: number) => void }).__webmcpSuppress;
+        suppress?.(name, 1);
+        try {
+          const raw: unknown = await toolExecute.call(tool, args, signal ? { signal } : {});
+          return { ok: true, result: raw === undefined ? undefined : toJson(raw) };
+        } finally {
+          suppress?.(name, -1);
+        }
+      }
+      return { ok: false, error: "No WebMCP executeTool() API in this frame" };
     } catch (err) {
       return { ok: false, error: String((err as Error)?.message ?? err), canceled: (err as Error)?.name === "AbortError" };
     } finally {

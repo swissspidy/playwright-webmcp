@@ -149,7 +149,9 @@ export const consequentialAbortSignal: ESLintRule.RuleModule = {
       if (derived?.includes("annotations")) return;
       // A spread may carry annotations or execute this rule cannot see.
       if (obj.properties.some((p) => p.type !== "Property")) return;
-      const nl = naturalLanguageObject(obj, resolve) ?? obj;
+      const resolvedNl = naturalLanguageObject(obj, resolve);
+      if (resolvedNl === DYNAMIC) return;
+      const nl = resolvedNl ?? obj;
       if (nl !== obj && nl.properties.some((p) => p.type !== "Property")) return;
       const annotationsProp = findProperty(nl, "annotations");
       const annotations = annotationsProp ? staticValue(annotationsProp.value as Node, resolve) : undefined;

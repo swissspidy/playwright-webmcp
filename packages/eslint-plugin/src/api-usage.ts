@@ -20,18 +20,42 @@ function unwrapChain(node: ESTree.Node): ESTree.Node {
 
 type ReceiverKind = "toolManager" | "modelContext";
 
+const WINDOW_GLOBALS = new Set(["window", "globalThis", "self"]);
+const WINDOW_MEMBERS = new Set(["contentWindow", "defaultView", "parent", "top", "opener"]);
+
+function isWindowReceiver(node: ESTree.Node, sourceCode: SourceCode, seen = new Set<string>()): boolean {
+  const n = unwrapChain(node);
+  if (n.type === "Identifier") {
+    if (WINDOW_GLOBALS.has(n.name)) return true;
+    if (seen.has(n.name)) return false;
+    const variable = findVariable(n, sourceCode);
+    if (variable?.defs.length !== 1) return false;
+    const def = variable.defs[0];
+    if (def.type !== "Variable" || def.node.type !== "VariableDeclarator" || !def.node.init || def.node.id.type !== "Identifier") return false;
+    if (variable.references.some((ref) => ref.isWrite() && !ref.init)) return false;
+    seen.add(n.name);
+    return isWindowReceiver(def.node.init as ESTree.Node, sourceCode, seen);
+  }
+  if (n.type === "MemberExpression") {
+    const prop = memberName(n);
+    return prop !== undefined && WINDOW_MEMBERS.has(prop);
+  }
+  return false;
+}
+
 /**
- * Identifies `x.toolManager` or `x.modelContext`, and any `const` (or never
- * reassigned `let`) initialised with it in this file. Unlike the plugin's value
- * resolver this does not treat `mc.ontoolchange = f` as a reason to stop
- * following `mc`: a property written on the object does not change what the
- * binding holds.
+ * Identifies `window.toolManager` (or `globalThis`/`self`/frame-window equivalents)
+ * or `x.modelContext`, and any `const` (or never reassigned `let`) initialised
+ * with it in this file. Unlike the plugin's value resolver this does not treat
+ * `mc.ontoolchange = f` as a reason to stop following `mc`: a property written on
+ * the object does not change what the binding holds.
  */
 function receiverKind(node: ESTree.Node, sourceCode: SourceCode, seen = new Set<string>()): ReceiverKind | undefined {
   const n = unwrapChain(node);
   if (n.type === "MemberExpression") {
     const prop = memberName(n);
-    if (prop === "toolManager" || prop === "modelContext") return prop;
+    if (prop === "modelContext") return "modelContext";
+    if (prop === "toolManager" && isWindowReceiver(n.object as ESTree.Node, sourceCode)) return "toolManager";
     return undefined;
   }
   if (n.type !== "Identifier" || seen.has(n.name)) return undefined;
