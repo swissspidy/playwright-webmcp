@@ -122,5 +122,47 @@ test.describe("direct tool.execute() fallback (without modelContext.executeTool)
     expect(await webmcp.call("echo_raw", { value: "null" })).toBe("null");
     expect(await webmcp.call("echo_raw", { value: "undefined" })).toBe("undefined");
     expect(webmcp.calls().filter((c) => c.name === "echo_raw")).toHaveLength(3);
+
+    // A concurrent page-originated call while a fixture direct tool.execute() call is pending is still recorded.
+    await page.evaluate(async () => {
+      const tm = (window as unknown as { toolManager: ToolManagerLike }).toolManager;
+      let releaseFixture!: () => void;
+      let markStarted!: () => void;
+      const w = window as unknown as { __fixtureStarted?: Promise<void>; __releaseFixture?: () => void };
+      w.__fixtureStarted = new Promise<void>((r) => {
+        markStarted = r;
+      });
+      w.__releaseFixture = () => releaseFixture();
+      await tm.registerTool({
+        name: "slow_echo",
+        execute: async (args: { tag: string }) => {
+          if (args.tag === "fixture") {
+            await new Promise<void>((r) => {
+              releaseFixture = r;
+              markStarted();
+            });
+          }
+          return args.tag;
+        },
+      });
+    });
+
+    const fixtureCall = webmcp.call("slow_echo", { tag: "fixture" });
+    await page.evaluate(async () => {
+      const w = window as unknown as {
+        __fixtureStarted: Promise<void>;
+        __releaseFixture: () => void;
+        getTools: () => Promise<Array<{ name: string; execute: (a: unknown) => Promise<unknown> }>>;
+      };
+      await w.__fixtureStarted;
+      const tools = await w.getTools();
+      const slow = tools.find((t) => t.name === "slow_echo")!;
+      await slow.execute({ tag: "page" });
+      w.__releaseFixture();
+    });
+    expect(await fixtureCall).toBe("fixture");
+    const slowCalls = webmcp.calls().filter((c) => c.name === "slow_echo");
+    expect(slowCalls).toHaveLength(2);
+    expect(slowCalls.map((c) => c.via).sort()).toEqual(["api", "fixture"]);
   });
 });

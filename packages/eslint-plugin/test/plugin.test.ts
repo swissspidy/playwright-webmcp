@@ -514,6 +514,8 @@ test("valid-event-name", () => {
       `widget.ontoolupdate = f`,
       `app.toolManager.addEventListener("toolupdate", f)`,
       `this.toolManager.ontoolchanged = f`,
+      `bus.parent.toolManager.addEventListener("toolchange", f)`,
+      `foo.defaultView.toolManager.addEventListener("toolchange", f)`,
     ],
     invalid: [
       {
@@ -527,6 +529,8 @@ test("valid-event-name", () => {
         errors: [{ messageId: "unknown", data: { name: "toolchange", target: "ToolManager", events: "toolactivated, toolcancel" } }],
       },
       { code: `globalThis.toolManager.addEventListener("toolchange", f)`, errors: [{ messageId: "unknown" }] },
+      { code: `window.parent.toolManager.addEventListener("toolchange", f)`, errors: [{ messageId: "unknown" }] },
+      { code: `document.defaultView.toolManager.addEventListener("toolchange", f)`, errors: [{ messageId: "unknown" }] },
       { code: `const tm = self.toolManager; tm.removeEventListener("toolcanceled", f)`, errors: [{ messageId: "unknown" }] },
       { code: `const tm = window?.toolManager; tm.ontoolchanged = f`, errors: [{ messageId: "unknown" }] },
     ],

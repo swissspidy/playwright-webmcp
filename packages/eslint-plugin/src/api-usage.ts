@@ -21,7 +21,26 @@ function unwrapChain(node: ESTree.Node): ESTree.Node {
 type ReceiverKind = "toolManager" | "modelContext";
 
 const WINDOW_GLOBALS = new Set(["window", "globalThis", "self"]);
-const WINDOW_MEMBERS = new Set(["contentWindow", "defaultView", "parent", "top", "opener"]);
+const WINDOW_SELF_MEMBERS = new Set(["parent", "top", "opener"]);
+
+function isDocumentReceiver(node: ESTree.Node, sourceCode: SourceCode, seen = new Set<string>()): boolean {
+  const n = unwrapChain(node);
+  if (n.type === "Identifier") {
+    if (n.name === "document") return true;
+    if (seen.has(n.name)) return false;
+    const variable = findVariable(n, sourceCode);
+    if (variable?.defs.length !== 1) return false;
+    const def = variable.defs[0];
+    if (def.type !== "Variable" || def.node.type !== "VariableDeclarator" || !def.node.init || def.node.id.type !== "Identifier") return false;
+    if (variable.references.some((ref) => ref.isWrite() && !ref.init)) return false;
+    seen.add(n.name);
+    return isDocumentReceiver(def.node.init as ESTree.Node, sourceCode, seen);
+  }
+  if (n.type === "MemberExpression") {
+    return memberName(n) === "document" && isWindowReceiver(n.object as ESTree.Node, sourceCode, seen);
+  }
+  return false;
+}
 
 function isWindowReceiver(node: ESTree.Node, sourceCode: SourceCode, seen = new Set<string>()): boolean {
   const n = unwrapChain(node);
@@ -38,7 +57,8 @@ function isWindowReceiver(node: ESTree.Node, sourceCode: SourceCode, seen = new 
   }
   if (n.type === "MemberExpression") {
     const prop = memberName(n);
-    return prop !== undefined && WINDOW_MEMBERS.has(prop);
+    if (prop !== undefined && WINDOW_SELF_MEMBERS.has(prop)) return isWindowReceiver(n.object as ESTree.Node, sourceCode, seen);
+    if (prop === "defaultView") return isDocumentReceiver(n.object as ESTree.Node, sourceCode, seen);
   }
   return false;
 }
