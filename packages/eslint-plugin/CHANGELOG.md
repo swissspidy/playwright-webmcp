@@ -1,5 +1,20 @@
 # @swissspidy/eslint-plugin-webmcp
 
+## 0.7.0
+
+### Minor Changes
+
+- [#140](https://github.com/swissspidy/playwright-webmcp/pull/140) [`e92379d`](https://github.com/swissspidy/playwright-webmcp/commit/e92379d5fd0a00c1ba4ff2f0fad5457cba6c7789) Thanks [@swissspidy](https://github.com/swissspidy)! - Support `window.toolManager` (`ToolManager` / `ToolManagerTool`) alongside `document.modelContext`:
+  
+  - `@swissspidy/webmcp-lint`: detect WebMCP via `window.toolManager`, `window.getTools()`, or `document.modelContext` in `collectFrame()`.
+  - `@swissspidy/playwright-webmcp`: wrap `registerTool()` and `waitForToolsUntil()` on both `window.toolManager` and `document.modelContext`, deduplicate `toolactivated`/`toolcancel` listeners when both objects exist (Chrome 161+), and add forward-compatible fallback for `window.getTools()` and `tool.execute()`.
+  - `@swissspidy/eslint-plugin-webmcp`: support `window.toolManager` in `valid-event-name` (`toolactivated`, `toolcancel`) and extract `ToolManagerTool` definitions using `naturalLanguageProperties`.
+
+### Patch Changes
+
+- Updated dependencies [[`e92379d`](https://github.com/swissspidy/playwright-webmcp/commit/e92379d5fd0a00c1ba4ff2f0fad5457cba6c7789)]:
+  - @swissspidy/webmcp-lint@0.7.0
+
 ## 0.6.0
 
 ### Patch Changes
