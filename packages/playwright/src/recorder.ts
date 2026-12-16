@@ -54,11 +54,22 @@ export const RECORDER_SOURCE =
   const marker = "__webmcpRecorderInstalled";
   const pageApi = window.__webmcpPage;
   const suppressCounts = Object.create(null);
-  Object.defineProperty(window, "__webmcpSuppress", {
-    value(name, delta) {
-      if (!name) return;
-      suppressCounts[name] = (suppressCounts[name] || 0) + delta;
-      if (suppressCounts[name] <= 0) delete suppressCounts[name];
+  const pendingDirect = Object.create(null);
+  Object.defineProperty(window, "__webmcpSuppressOnce", {
+    value(name) {
+      if (!name) return () => {};
+      const token = { consumed: false };
+      (pendingDirect[name] = pendingDirect[name] || []).push(token);
+      return () => {
+        if (token.consumed) return;
+        token.consumed = true;
+        const list = pendingDirect[name];
+        if (list) {
+          const idx = list.indexOf(token);
+          if (idx >= 0) list.splice(idx, 1);
+          if (list.length === 0) delete pendingDirect[name];
+        }
+      };
     },
     configurable: true,
   });
@@ -86,6 +97,12 @@ export const RECORDER_SOURCE =
     const wrapped = async function (args, options) {
       const startedAt = Date.now();
       const impl = mocks[name] ? runMock.bind(null, name) : execute;
+      const directList = pendingDirect[name];
+      if (directList && directList.length > 0) {
+        directList.shift().consumed = true;
+        if (directList.length === 0) delete pendingDirect[name];
+        return impl.call(this, args, options);
+      }
       if ((suppressCounts[name] || 0) > 0) return impl.call(this, args, options);
       try {
         const result = await impl.call(this, args, options);

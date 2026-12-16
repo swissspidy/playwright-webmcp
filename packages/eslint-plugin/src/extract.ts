@@ -188,14 +188,7 @@ export function toolFromObject(obj: ESTree.ObjectExpression, exposedTo: ExposedT
       delete record[field];
     }
   };
-  const resetNested = () => {
-    for (const field of NL_FIELDS) {
-      dynamic.delete(field);
-      delete record[field];
-    }
-  };
-  const readProps = (target: ESTree.ObjectExpression, allowed: readonly string[]) => {
-    const isOuter = target === obj;
+  const readProps = (target: ESTree.ObjectExpression, allowed: readonly string[], isOuter: boolean) => {
     // Later properties override earlier ones, as they do at runtime.
     for (const prop of target.properties) {
       if (prop.type !== "Property") {
@@ -207,17 +200,6 @@ export function toolFromObject(obj: ESTree.ObjectExpression, exposedTo: ExposedT
       if (key === undefined) {
         if (isOuter) dynamic.add("*");
         else markNestedDynamic();
-        continue;
-      }
-      if (isOuter && key === "naturalLanguageProperties") {
-        // A later naturalLanguageProperties replaces any earlier one completely.
-        resetNested();
-        const inner = prop.method || prop.kind !== "init" ? undefined : unwrap(resolve(prop.value as Node));
-        if (inner && inner.type === "ObjectExpression") {
-          readProps(inner, NL_FIELDS);
-        } else {
-          markNestedDynamic();
-        }
         continue;
       }
       if (!allowed.includes(key)) continue;
@@ -232,7 +214,16 @@ export function toolFromObject(obj: ESTree.ObjectExpression, exposedTo: ExposedT
       }
     }
   };
-  readProps(obj, TOOL_FIELDS);
+  const nl = naturalLanguageObject(obj, resolve);
+  if (nl !== undefined) {
+    // ToolManagerTool shape: NL fields come exclusively from the final naturalLanguageProperties,
+    // regardless of whether flat fields appear before or after it.
+    readProps(obj, ["name"], true);
+    if (nl === DYNAMIC) markNestedDynamic();
+    else readProps(nl, NL_FIELDS, false);
+  } else {
+    readProps(obj, TOOL_FIELDS, true);
+  }
   if (dynamic.has("name") || typeof definition.name !== "string") return undefined;
   // What the framework fills in is as unknown here as a computed field, whatever the literal says.
   for (const field of derived) dynamic.add(field);

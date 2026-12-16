@@ -144,13 +144,12 @@ export function installPageApi(): void {
         return { ok: true, result: decodeResult(raw) };
       }
       if (typeof toolExecute === "function") {
-        const suppress = (window as unknown as { __webmcpSuppress?: (toolName: string, delta: number) => void }).__webmcpSuppress;
-        suppress?.(name, 1);
+        const release = (window as unknown as { __webmcpSuppressOnce?: (toolName: string) => () => void }).__webmcpSuppressOnce?.(name);
         try {
           const raw: unknown = await toolExecute.call(tool, args, signal ? { signal } : {});
           return { ok: true, result: raw === undefined ? undefined : toJson(raw) };
         } finally {
-          suppress?.(name, -1);
+          release?.();
         }
       }
       return { ok: false, error: "No WebMCP executeTool() API in this frame" };

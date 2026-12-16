@@ -16,7 +16,7 @@
 import type { Rule as ESLintRule, Scope } from "eslint";
 import type * as ESTree from "estree";
 import { toolHints } from "@swissspidy/webmcp-lint";
-import { DYNAMIC, findProperty, naturalLanguageObject, staticValue, unwrap } from "./extract.js";
+import { DYNAMIC, findProperty, naturalLanguageObject, propertyKey, staticValue, unwrap } from "./extract.js";
 import { discoverTools } from "./discover.js";
 import { makeResolver } from "./rule.js";
 import { ruleDocsUrl } from "./docs-url.js";
@@ -147,12 +147,12 @@ export const consequentialAbortSignal: ESLintRule.RuleModule = {
     const resolve = makeResolver(context.sourceCode);
     return discoverTools(context, resolve, ({ node: obj, derived }) => {
       if (derived?.includes("annotations")) return;
-      // A spread may carry annotations or execute this rule cannot see.
-      if (obj.properties.some((p) => p.type !== "Property")) return;
+      // A spread or unresolved computed key may carry annotations or execute this rule cannot see.
+      if (obj.properties.some((p) => p.type !== "Property" || propertyKey(p) === undefined)) return;
       const resolvedNl = naturalLanguageObject(obj, resolve);
       if (resolvedNl === DYNAMIC) return;
       const nl = resolvedNl ?? obj;
-      if (nl !== obj && nl.properties.some((p) => p.type !== "Property")) return;
+      if (nl !== obj && nl.properties.some((p) => p.type !== "Property" || propertyKey(p) === undefined)) return;
       const annotationsProp = findProperty(nl, "annotations");
       const annotations = annotationsProp ? staticValue(annotationsProp.value as Node, resolve) : undefined;
       if (annotations === DYNAMIC) return;
