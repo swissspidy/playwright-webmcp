@@ -13,12 +13,16 @@ export interface FrameCollectResult {
 export async function collectFrame(options: { getToolsTimeoutMs?: number } = {}): Promise<FrameCollectResult> {
   const getToolsTimeoutMs = options.getToolsTimeoutMs ?? 3000;
   const d = document as unknown as Record<string, any>;
-  const api = d.modelContext ?? null;
+  const w = window as unknown as Record<string, any>;
+  const mc = d.modelContext ?? null;
+  const tm = w.toolManager ?? null;
+  const getTools: (() => Promise<any[]>) | null =
+    typeof w.getTools === "function" ? () => w.getTools() : mc && typeof mc.getTools === "function" ? () => mc.getTools() : null;
   const frame: FrameCollectResult["frame"] = {
     url: location.href,
     origin: location.origin,
     isTop: window === window.top,
-    api: (api ? "native" : "none") as FrameSnapshot["api"],
+    api: (mc || tm || getTools ? "native" : "none") as FrameSnapshot["api"],
   };
 
   const declarativeForms: Array<ReturnType<typeof describeForm>> = [];
@@ -36,14 +40,14 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
 
   const tools: Omit<ToolSnapshot, "frame">[] = [];
   let listed: any[] = [];
-  if (api && typeof api.getTools === "function") {
+  if (getTools) {
     try {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => reject(new Error(`getTools() did not settle within ${getToolsTimeoutMs} ms`)), getToolsTimeoutMs);
       });
       try {
-        listed = (await Promise.race([api.getTools(), timeout])) ?? [];
+        listed = (await Promise.race([getTools(), timeout])) ?? [];
       } finally {
         clearTimeout(timer);
       }

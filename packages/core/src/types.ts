@@ -77,7 +77,7 @@ export interface FrameSnapshot {
   url: string;
   origin: string;
   isTop: boolean;
-  /** Whether `document.modelContext` exists in this frame. */
+  /** Whether WebMCP (`window.toolManager` / `document.modelContext`) exists in this frame. */
   api: "native" | "none";
   /** Set when getTools() threw in this frame; its tools are then unknown rather than absent. */
   error?: string;

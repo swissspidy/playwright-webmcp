@@ -67,9 +67,9 @@ export function mutates(identifier: ESTree.Node): boolean {
   return false;
 }
 
-const TOOL_TYPES = new Set(["ModelContextTool"]);
+const TOOL_TYPES = new Set(["ModelContextTool", "ToolManagerTool"]);
 
-/** The name of a TypeScript type reference, `ModelContextTool` or `WebMCP.ModelContextTool`. */
+/** The name of a TypeScript type reference, `ModelContextTool`, `ToolManagerTool`, or `WebMCP.*`. */
 function typeName(annotation: unknown): string | undefined {
   const t = annotation as { type?: string; typeName?: { type: string; name?: string; right?: { name?: string } } } | undefined;
   if (t?.type !== "TSTypeReference" || !t.typeName) return undefined;
@@ -77,8 +77,8 @@ function typeName(annotation: unknown): string | undefined {
 }
 
 /**
- * True when the literal is written as a `ModelContextTool`: `x satisfies T`,
- * `x as T`, or `const x: T = ...`, through any other wrappers on the way
+ * True when the literal is written as a `ModelContextTool` or `ToolManagerTool`:
+ * `x satisfies T`, `x as T`, or `const x: T = ...`, through any other wrappers on the way
  * (`{...} as const satisfies T`, `const x: T = {...} as const`).
  */
 function typedAsTool(obj: ESTree.ObjectExpression): boolean {
@@ -94,15 +94,15 @@ function typedAsTool(obj: ESTree.ObjectExpression): boolean {
 }
 
 /**
- * A literal typed `ModelContextTool` is a tool whatever its name holds (a
+ * A literal typed `ModelContextTool` or `ToolManagerTool` is a tool whatever its name holds (a
  * computed name is what no-interpolated-text is for). Otherwise it takes a
- * literal `name`, an `execute` and an `inputSchema`.
+ * literal `name`, an `execute`, and an `inputSchema` or `naturalLanguageProperties`.
  */
 export function isToolShaped(obj: ESTree.ObjectExpression, resolve: Resolver): boolean {
   if (typedAsTool(obj)) return true;
   const name = findProperty(obj, "name");
   if (!name || typeof staticValue(name.value as ESTree.Node, resolve) !== "string") return false;
-  return !!findProperty(obj, "execute") && !!findProperty(obj, "inputSchema");
+  return !!findProperty(obj, "execute") && (!!findProperty(obj, "inputSchema") || !!findProperty(obj, "naturalLanguageProperties"));
 }
 
 /**

@@ -147,7 +147,19 @@ export function nodeAtPath(obj: ESTree.ObjectExpression, path: string, resolve: 
   return current;
 }
 
-const TOOL_FIELDS = ["name", "title", "description", "inputSchema", "annotations"] as const;
+const NL_FIELDS = ["title", "description", "inputSchema", "annotations"] as const;
+const TOOL_FIELDS = ["name", ...NL_FIELDS] as const;
+
+/**
+ * The `naturalLanguageProperties` object literal on a `ToolManagerTool`, if
+ * present and statically an object; otherwise undefined.
+ */
+export function naturalLanguageObject(obj: ESTree.ObjectExpression, resolve: Resolver = identity): ESTree.ObjectExpression | undefined {
+  const prop = findProperty(obj, "naturalLanguageProperties");
+  if (!prop || prop.method || prop.kind !== "init") return undefined;
+  const n = unwrap(resolve(prop.value as Node));
+  return n.type === "ObjectExpression" ? n : undefined;
+}
 
 export interface ExposedTo {
   value: Static;
@@ -167,28 +179,43 @@ export function toolFromObject(obj: ESTree.ObjectExpression, exposedTo: ExposedT
   const definition: ToolDefinitionLike = Object.assign(Object.create(null), { name: "" });
   const record = definition as Record<string, unknown>;
   const dynamic = new Set<string>();
-  // Later properties override earlier ones, as they do at runtime.
-  for (const prop of obj.properties) {
-    if (prop.type !== "Property") {
-      dynamic.add("*");
-      continue;
+  const readProps = (target: ESTree.ObjectExpression, allowed: readonly string[]) => {
+    // Later properties override earlier ones, as they do at runtime.
+    for (const prop of target.properties) {
+      if (prop.type !== "Property") {
+        dynamic.add("*");
+        continue;
+      }
+      const key = propertyKey(prop);
+      if (key === undefined) {
+        dynamic.add("*");
+        continue;
+      }
+      if (target === obj && key === "naturalLanguageProperties") {
+        const inner = prop.method || prop.kind !== "init" ? undefined : unwrap(resolve(prop.value as Node));
+        if (inner && inner.type === "ObjectExpression") {
+          readProps(inner, NL_FIELDS);
+        } else {
+          for (const field of NL_FIELDS) {
+            dynamic.add(field);
+            delete record[field];
+          }
+        }
+        continue;
+      }
+      if (!allowed.includes(key)) continue;
+      const v = prop.method || prop.kind !== "init" ? DYNAMIC : staticValue(prop.value as Node, resolve);
+      if (v === DYNAMIC) {
+        dynamic.add(key);
+        delete record[key];
+      } else {
+        dynamic.delete(key);
+        if (v === undefined) delete record[key];
+        else record[key] = v;
+      }
     }
-    const key = propertyKey(prop);
-    if (key === undefined) {
-      dynamic.add("*");
-      continue;
-    }
-    if (!(TOOL_FIELDS as readonly string[]).includes(key)) continue;
-    const v = prop.method || prop.kind !== "init" ? DYNAMIC : staticValue(prop.value as Node, resolve);
-    if (v === DYNAMIC) {
-      dynamic.add(key);
-      delete record[key];
-    } else {
-      dynamic.delete(key);
-      if (v === undefined) delete record[key];
-      else record[key] = v;
-    }
-  }
+  };
+  readProps(obj, TOOL_FIELDS);
   if (dynamic.has("name") || typeof definition.name !== "string") return undefined;
   // What the framework fills in is as unknown here as a computed field, whatever the literal says.
   for (const field of derived) dynamic.add(field);

@@ -9,7 +9,7 @@
 import type { Rule as ESLintRule } from "eslint";
 import type * as ESTree from "estree";
 import { snapshotFromTools, type Finding, type PageSnapshot, type Rule as LintRule } from "@swissspidy/webmcp-lint";
-import { findProperty, nodeAtPath, toolFromObject, unwrap, type ExtractedTool, type Resolver } from "./extract.js";
+import { findProperty, naturalLanguageObject, nodeAtPath, toolFromObject, unwrap, type ExtractedTool, type Resolver } from "./extract.js";
 import { discoverTools, mutates } from "./discover.js";
 import { formTool, type ExtractedForm, type JSXElementNode } from "./jsx.js";
 import { ruleDocsUrl } from "./docs-url.js";
@@ -85,17 +85,18 @@ function optionSchema(rule: LintRule): ESLintRule.RuleMetaData["schema"] {
 
 function locate(tool: ExtractedTool, finding: Finding, resolve: Resolver): ESTree.Node {
   if (EXPOSED_TO_RULES.has(finding.ruleId) && tool.exposedToNode) return tool.exposedToNode;
+  const nl = naturalLanguageObject(tool.node, resolve) ?? tool.node;
   // Findings on `title` and `annotations` carry the field as their path.
   const field = toolField(finding);
   if (field) {
-    const at = nodeAtPath(tool.node, finding.path!.slice(1), resolve) ?? findProperty(tool.node, field)?.value;
+    const at = nodeAtPath(nl, finding.path!.slice(1), resolve) ?? findProperty(nl, field)?.value;
     if (at) return at as ESTree.Node;
     // The tool does not have the field. Its path is about the tool, so it must not be looked up in the
     // input schema, where a schema's own `title` would be mistaken for it: point at the tool's name.
     return (findProperty(tool.node, "name")?.value as ESTree.Node | undefined) ?? tool.node;
   }
   if (finding.path) {
-    const schema = findProperty(tool.node, "inputSchema");
+    const schema = findProperty(nl, "inputSchema");
     if (schema && schema.value.type !== "AssignmentPattern") {
       const inner = unwrap(resolve(schema.value as ESTree.Node));
       if (inner.type === "ObjectExpression") {
@@ -109,7 +110,7 @@ function locate(tool: ExtractedTool, finding: Finding, resolve: Resolver): ESTre
     }
   }
   if (finding.ruleId.startsWith("description-")) {
-    const description = findProperty(tool.node, "description");
+    const description = findProperty(nl, "description");
     if (description) return description.value as ESTree.Node;
   }
   const name = findProperty(tool.node, "name");

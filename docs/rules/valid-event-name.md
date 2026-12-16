@@ -4,7 +4,7 @@
 
 **ESLint-only rule** · `problem` · in `recommended`
 
-ModelContext fires toolchange, toolactivated and toolcancel; a listener on document.modelContext for any other tool* event never runs.
+ToolManager fires toolactivated and toolcancel (ModelContext also fires toolchange); a listener on window.toolManager or document.modelContext for any other tool* event never runs.
 
 This rule has no counterpart in the `@swissspidy/webmcp-lint` engine: it reads the source, and what it catches does not survive to runtime for a page rule to see.
 

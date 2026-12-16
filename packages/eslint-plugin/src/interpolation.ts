@@ -20,7 +20,7 @@
  */
 import type { Rule as ESLintRule } from "eslint";
 import type * as ESTree from "estree";
-import { DYNAMIC, findProperty, propertyKey, staticValue, unwrap, type Resolver } from "./extract.js";
+import { DYNAMIC, findProperty, naturalLanguageObject, propertyKey, staticValue, unwrap, type Resolver } from "./extract.js";
 import { discoverTools } from "./discover.js";
 import { attributeNode, elementsWithin, tagName, type JSXAttributeNode, type JSXElementNode } from "./jsx.js";
 import { makeResolver } from "./rule.js";
@@ -136,15 +136,16 @@ export const noInterpolatedText: ESLintRule.RuleModule = {
 
     /** Tool text in an object literal: the three top-level fields plus each parameter description (nested included). */
     const checkObject = (obj: ESTree.ObjectExpression, label: (field: string) => string) => {
+      const nl = naturalLanguageObject(obj, resolve) ?? obj;
       for (const [field, what] of Object.entries(FIELDS)) {
         if (!fields.has(field)) continue;
-        const prop = findProperty(obj, field);
+        const prop = findProperty(field === "name" ? obj : nl, field);
         if (!prop || prop.value.type === "AssignmentPattern") continue;
         const found = interpolationOf(prop.value as ESTree.Node, resolve);
         if (found) report(found.node, found.shape, what, label(field));
       }
       if (!fields.has("parameters")) return;
-      const schema = findProperty(obj, "inputSchema");
+      const schema = findProperty(nl, "inputSchema");
       if (!schema || schema.value.type === "AssignmentPattern") return;
       const inner = unwrap(resolve(schema.value as ESTree.Node));
       if (inner.type === "ObjectExpression") checkSchemaParams(inner, new Set());

@@ -509,7 +509,7 @@ export class WebMCP {
     return inPage(this.page, (api) => api.supportsToolEvents()).catch(() => false);
   }
 
-  /** Whether this browser implements `document.modelContext.waitForToolsUntil()` (Chrome 160+). */
+  /** Whether this browser implements `waitForToolsUntil()` on `window.toolManager` or `document.modelContext` (Chrome 160+). */
   async supportsWaitForToolsUntil(): Promise<boolean> {
     return inPage(this.page, (api) => api.supportsWaitForToolsUntil()).catch(() => false);
   }

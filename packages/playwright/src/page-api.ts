@@ -1,5 +1,5 @@
 /**
- * The one place that talks to the page's WebMCP API (`document.modelContext`).
+ * The one place that talks to the page's WebMCP API (`window.toolManager` / `document.modelContext`).
  *
  * `installPageApi` runs inside a frame and defines `window.__webmcpPage`, a
  * small facade over the browser's API: list tools, find one by name, execute
@@ -71,6 +71,17 @@ declare global {
 export function installPageApi(): void {
   if (window.__webmcpPage) return;
   const modelContext = () => (document as unknown as { modelContext?: WebMCPTypes.ModelContext }).modelContext;
+  const toolManager = () =>
+    (
+      window as unknown as {
+        toolManager?: {
+          ontoolactivated?: unknown;
+          ontoolcancel?: unknown;
+          waitForToolsUntil?: (promise: Promise<unknown>) => void;
+        };
+      }
+    ).toolManager;
+  const windowGetTools = () => (window as unknown as { getTools?: (options?: { fromOrigins?: string[] }) => Promise<PageTool[]> }).getTools;
   const aborts: Record<string, AbortController | "aborted"> = Object.create(null);
 
   function toJson(value: unknown): unknown {
@@ -92,8 +103,13 @@ export function installPageApi(): void {
   }
 
   async function listTools(options?: { fromOrigins?: string[] }): Promise<PageTool[]> {
+    const getTools = windowGetTools();
+    if (typeof getTools === "function") {
+      const listed = options?.fromOrigins?.length ? await getTools({ fromOrigins: options.fromOrigins }) : await getTools();
+      return listed ?? [];
+    }
     const mc = modelContext();
-    if (!mc) return [];
+    if (!mc || typeof mc.getTools !== "function") return [];
     const listed = options?.fromOrigins?.length ? await mc.getTools({ fromOrigins: options.fromOrigins } as never) : await mc.getTools();
     return listed ?? [];
   }
@@ -108,7 +124,8 @@ export function installPageApi(): void {
 
   async function execute(name: string, args: Record<string, unknown>, options: PageExecuteOptions = {}): Promise<PageExecuteOutcome> {
     const mc = modelContext();
-    if (!mc) return { ok: false, error: "No WebMCP modelContext in this frame" };
+    const hasGetTools = typeof windowGetTools() === "function" || (mc && typeof mc.getTools === "function");
+    if (!hasGetTools) return { ok: false, error: "No WebMCP API in this frame" };
     const { abortToken } = options;
     let controller: AbortController | undefined;
     try {
@@ -121,7 +138,15 @@ export function installPageApi(): void {
         aborts[abortToken] = controller;
         signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
       }
-      const raw: unknown = await mc.executeTool(tool, args, { __playwrightWebmcp: true, ...(signal ? { signal } : {}) } as never);
+      const toolExecute = (tool as unknown as { execute?: (input?: Record<string, unknown>, opts?: { signal?: AbortSignal }) => Promise<unknown> }).execute;
+      let raw: unknown;
+      if (mc && typeof mc.executeTool === "function") {
+        raw = await mc.executeTool(tool, args, { __playwrightWebmcp: true, ...(signal ? { signal } : {}) } as never);
+      } else if (typeof toolExecute === "function") {
+        raw = await toolExecute.call(tool, args, signal ? { signal } : {});
+      } else {
+        return { ok: false, error: "No WebMCP executeTool() API in this frame" };
+      }
       return { ok: true, result: decodeResult(raw) };
     } catch (err) {
       return { ok: false, error: String((err as Error)?.message ?? err), canceled: (err as Error)?.name === "AbortError" };
@@ -145,12 +170,16 @@ export function installPageApi(): void {
   }
 
   const api: PageApi = {
-    available: () => Boolean(modelContext()),
+    available: () => Boolean(toolManager() || modelContext() || typeof windowGetTools() === "function"),
     supportsToolEvents: () => {
+      const tm = toolManager();
+      if (tm && "ontoolactivated" in tm && "ontoolcancel" in tm) return true;
       const mc = modelContext();
       return Boolean(mc && "ontoolactivated" in mc && "ontoolcancel" in mc);
     },
     supportsWaitForToolsUntil: () => {
+      const tm = toolManager();
+      if (tm && typeof tm.waitForToolsUntil === "function") return true;
       const mc = modelContext() as { waitForToolsUntil?: unknown } | undefined;
       return Boolean(mc && typeof mc.waitForToolsUntil === "function");
     },

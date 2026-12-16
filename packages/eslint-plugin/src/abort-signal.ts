@@ -16,7 +16,7 @@
 import type { Rule as ESLintRule, Scope } from "eslint";
 import type * as ESTree from "estree";
 import { toolHints } from "@swissspidy/webmcp-lint";
-import { DYNAMIC, findProperty, staticValue, unwrap } from "./extract.js";
+import { DYNAMIC, findProperty, naturalLanguageObject, staticValue, unwrap } from "./extract.js";
 import { discoverTools } from "./discover.js";
 import { makeResolver } from "./rule.js";
 import { ruleDocsUrl } from "./docs-url.js";
@@ -149,7 +149,9 @@ export const consequentialAbortSignal: ESLintRule.RuleModule = {
       if (derived?.includes("annotations")) return;
       // A spread may carry annotations or execute this rule cannot see.
       if (obj.properties.some((p) => p.type !== "Property")) return;
-      const annotationsProp = findProperty(obj, "annotations");
+      const nl = naturalLanguageObject(obj, resolve) ?? obj;
+      if (nl !== obj && nl.properties.some((p) => p.type !== "Property")) return;
+      const annotationsProp = findProperty(nl, "annotations");
       const annotations = annotationsProp ? staticValue(annotationsProp.value as Node, resolve) : undefined;
       if (annotations === DYNAMIC) return;
       if (toolHints(annotations as Record<string, unknown> | undefined).consequential !== true) return;

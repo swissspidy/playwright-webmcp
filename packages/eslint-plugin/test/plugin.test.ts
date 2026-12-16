@@ -506,6 +506,8 @@ test("valid-event-name", () => {
     valid: [
       `document.modelContext.addEventListener("toolchange", f)`,
       `const mc = document.modelContext; mc.addEventListener("toolcancel", f); mc.ontoolactivated = f;`,
+      `window.toolManager.addEventListener("toolactivated", f)`,
+      `const tm = window.toolManager; tm.addEventListener("toolcancel", f); tm.ontoolactivated = f;`,
       `el.addEventListener("click", f)`,
       // Any other receiver may fire its own tool* events.
       `widget.addEventListener("toolupdate", f)`,
@@ -514,10 +516,16 @@ test("valid-event-name", () => {
     invalid: [
       {
         code: `document.modelContext.addEventListener("toolchanged", f)`,
-        errors: [{ messageId: "unknown", data: { name: "toolchanged", events: "toolchange, toolactivated, toolcancel" } }],
+        errors: [{ messageId: "unknown", data: { name: "toolchanged", target: "ModelContext", events: "toolchange, toolactivated, toolcancel" } }],
       },
       { code: `const mc = document.modelContext; mc.removeEventListener("toolcanceled", f)`, errors: [{ messageId: "unknown" }] },
       { code: `const mc = document.modelContext; mc.ontoolsChanged = f`, errors: [{ messageId: "unknown" }] },
+      {
+        code: `window.toolManager.addEventListener("toolchange", f)`,
+        errors: [{ messageId: "unknown", data: { name: "toolchange", target: "ToolManager", events: "toolactivated, toolcancel" } }],
+      },
+      { code: `const tm = window.toolManager; tm.removeEventListener("toolcanceled", f)`, errors: [{ messageId: "unknown" }] },
+      { code: `const tm = window?.toolManager; tm.ontoolchanged = f`, errors: [{ messageId: "unknown" }] },
     ],
   });
 });
@@ -1192,5 +1200,61 @@ test("discover & settings: reassigned bindings, computed destructuring keys, nes
       },
     ],
     invalid: [],
+  });
+});
+
+test("window.toolManager ToolManagerTool with naturalLanguageProperties", () => {
+  tester.run("description-missing", plugin.rules["description-missing"], {
+    valid: [
+      `window.toolManager.registerTool({ name: "search_products", naturalLanguageProperties: { description: "Search the product catalogue by keyword.", inputSchema: { type: "object", properties: {} }, outputSchema: { type: "object", properties: {} } }, execute() {} });`,
+    ],
+    invalid: [
+      {
+        code: `window.toolManager.registerTool({ name: "search_products", naturalLanguageProperties: { inputSchema: { type: "object", properties: {} }, outputSchema: { type: "object", properties: {} } }, execute() {} });`,
+        errors: 1,
+      },
+    ],
+  });
+  tester.run("param-description-missing", plugin.rules["param-description-missing"], {
+    valid: [
+      `export const tool = { name: "search_products", naturalLanguageProperties: { description: "Search products.", inputSchema: { type: "object", properties: { q: { type: "string", description: "Search query." } } }, outputSchema: { type: "object", properties: {} } }, execute() {} };`,
+    ],
+    invalid: [
+      {
+        code: `export const tool = { name: "search_products", naturalLanguageProperties: { description: "Search products.", inputSchema: { type: "object", properties: { q: { type: "string" } } }, outputSchema: { type: "object", properties: {} } }, execute() {} };`,
+        errors: 1,
+      },
+    ],
+  });
+  tester.run("no-interpolated-text", plugin.rules["no-interpolated-text"], {
+    valid: [],
+    invalid: [
+      {
+        code: `window.toolManager.registerTool({ name: "search", naturalLanguageProperties: { description: \`Search \${store}\`, inputSchema: { type: "object", properties: {} }, outputSchema: { type: "object", properties: {} } }, execute() {} });`,
+        errors: 1,
+      },
+    ],
+  });
+  tester.run("navigation-consequential", plugin.rules["navigation-consequential"], {
+    valid: [
+      `window.toolManager.registerTool({ name: "go", naturalLanguageProperties: { description: "Go.", inputSchema: { type: "object", properties: {} }, outputSchema: { type: "object", properties: {} }, annotations: { consequentialHint: true } }, execute() { location.assign("/next"); } });`,
+    ],
+    invalid: [
+      {
+        code: `window.toolManager.registerTool({ name: "go", naturalLanguageProperties: { description: "Go.", inputSchema: { type: "object", properties: {} }, outputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } }, execute() { location.assign("/next"); } });`,
+        errors: 1,
+      },
+    ],
+  });
+  tester.run("consequential-abort-signal", plugin.rules["consequential-abort-signal"], {
+    valid: [
+      `window.toolManager.registerTool({ name: "buy", naturalLanguageProperties: { description: "Buy.", inputSchema: { type: "object", properties: {} }, outputSchema: { type: "object", properties: {} }, annotations: { consequentialHint: true } }, async execute(args, { signal }) { await fetch("/buy", { signal }); } });`,
+    ],
+    invalid: [
+      {
+        code: `window.toolManager.registerTool({ name: "buy", naturalLanguageProperties: { description: "Buy.", inputSchema: { type: "object", properties: {} }, outputSchema: { type: "object", properties: {} }, annotations: { consequentialHint: true } }, async execute(args) { await fetch("/buy"); } });`,
+        errors: 1,
+      },
+    ],
   });
 });
