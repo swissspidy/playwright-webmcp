@@ -1,5 +1,18 @@
 # @swissspidy/webmcp-audit
 
+## 0.8.0
+
+### Patch Changes
+
+- [#143](https://github.com/swissspidy/playwright-webmcp/pull/143) [`ba36338`](https://github.com/swissspidy/playwright-webmcp/commit/ba363380fc507e7122d3c48d47f0f830d65320bc) Thanks [@swissspidy](https://github.com/swissspidy)! - Add per-call invocation timeouts, cancel timed-out CDP invocations, and dismiss and report browser dialogs during smoke runs:
+  
+  - `@swissspidy/webmcp-lint`: add `SmokeDialog`, `SmokeRun.dialogs`, and the `result-opens-dialog` smoke rule (`warning`), checked on every run including invalid input.
+  - `@swissspidy/playwright-webmcp`: cancel the invocation and detach the abort listener when `CdpCollector.invoke()` times out waiting for a response, add `callTimeoutMs` (default 30,000 ms) to `CallOptions` and `SmokeOptions`, enforce the same timeout and in-page abort on the non-CDP `call()` path, and add `SmokeWatch.dialogs` (implemented in `watchPage()`) to record and dismiss dialogs opened during or right after a smoke call.
+  - `@swissspidy/webmcp-audit`: forward `smokeOptions.callTimeoutMs` to `webmcp.call()` during smoke runs.
+- Updated dependencies [[`ba36338`](https://github.com/swissspidy/playwright-webmcp/commit/ba363380fc507e7122d3c48d47f0f830d65320bc)]:
+  - @swissspidy/webmcp-lint@0.8.0
+  - @swissspidy/playwright-webmcp@0.8.0
+
 ## 0.7.0
 
 ### Patch Changes
