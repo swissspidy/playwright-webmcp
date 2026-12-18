@@ -1,4 +1,4 @@
-import type { Page, Request } from "@playwright/test";
+import type { Dialog, Page, Request } from "@playwright/test";
 import {
   SAFE_METHODS,
   generateArguments,
@@ -6,6 +6,7 @@ import {
   judgeRuns,
   type GenerateOptions,
   type SmokeBudgets,
+  type SmokeDialog,
   type SmokeReport,
   type SmokeRequest,
   type SmokeRun,
@@ -19,6 +20,11 @@ export interface SmokeOptions extends GenerateOptions, SmokeBudgets {
   all?: boolean;
   /** Which argument kinds to run. Default: all four. */
   kinds?: Array<SmokeRun["kind"]>;
+  /**
+   * How long to wait for each tool invocation to respond once started, when
+   * called through `webmcp.smoke()` or `audit()`. Default 30000 ms.
+   */
+  callTimeoutMs?: number;
   /**
    * Requests the page sends on its own, such as analytics beacons, that
    * `result-writes` should not blame on the tool being called. A string is a
@@ -91,6 +97,12 @@ export interface SmokeWatch {
    * GET, HEAD or OPTIONS is reported as `result-writes`.
    */
   requests?: () => () => Promise<SmokeRequest[]>;
+  /**
+   * Start recording and dismissing browser dialogs (`alert`, `confirm`,
+   * `prompt`, `beforeunload`) the page opens; the returned function stops and
+   * resolves to what was seen. Reported as `result-opens-dialog`.
+   */
+  dialogs?: () => () => Promise<SmokeDialog[]>;
 }
 
 /** How long no new request must arrive after a call before its requests are counted. */
@@ -99,11 +111,18 @@ const SETTLE_QUIET_MS = 100;
 const SETTLE_MAX_MS = 1000;
 
 /**
- * Watch a Playwright page for smoke: its URL, and the requests sent from its
- * browser context during each call (so a popup or service worker the tool
- * reaches counts too).
+ * Watch a Playwright page for smoke: its URL, browser dialogs it opens, and the
+ * requests sent from its browser context during each call (so a popup or
+ * service worker the tool reaches counts too).
  */
 export function watchPage(page: Page): SmokeWatch {
+  // Counts completed post-call page-turn flushes so dialogs() skips repeating
+  // the round trip when requests() has already run it for the same call.
+  let flushCount = 0;
+  const flushPageTurn = async () => {
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0))).catch(() => {});
+    flushCount++;
+  };
   return {
     url: () => page.url(),
     requests: () => {
@@ -120,7 +139,7 @@ export function watchPage(page: Page): SmokeWatch {
         // which takes longer when the request is routed or the machine is busy. A round trip to the page
         // is not enough on its own, so keep listening until no request has arrived for a quiet period.
         try {
-          await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0))).catch(() => {});
+          await flushPageTurn();
           const deadline = Date.now() + SETTLE_MAX_MS;
           for (let count = -1; seen.length !== count && Date.now() < deadline;) {
             count = seen.length;
@@ -132,6 +151,25 @@ export function watchPage(page: Page): SmokeWatch {
         return seen;
       };
     },
+    dialogs: () => {
+      const seen: SmokeDialog[] = [];
+      const flushAtStart = flushCount;
+      const onDialog = (dialog: Dialog) => {
+        seen.push({ type: dialog.type(), message: dialog.message() });
+        void dialog.dismiss().catch(() => {});
+      };
+      page.on("dialog", onDialog);
+      return async () => {
+        // Flush microtasks and a queued timer turn so dialogs opened via .then() or
+        // setTimeout(..., 0) right after returning are still caught and dismissed.
+        try {
+          if (flushCount === flushAtStart) await flushPageTurn();
+        } finally {
+          page.off("dialog", onDialog);
+        }
+        return seen;
+      };
+    },
   };
 }
 
@@ -139,8 +177,9 @@ export function watchPage(page: Page): SmokeWatch {
  * Runs generated inputs against the selected tools. Pass a `SmokeWatch` (for
  * a Playwright page, `watchPage(page)`) to have calls that change the page
  * URL reported as `result-navigates`, where a same-document route change
- * counts, and read-only calls that send a writing request as `result-writes`.
- * A bare function is taken as `{ url }`.
+ * counts, read-only calls that send a writing request as `result-writes`, and
+ * calls that open a browser dialog as `result-opens-dialog`. A bare function
+ * is taken as `{ url }`.
  */
 export async function runSmoke(
   tools: ToolSnapshot[],
@@ -148,7 +187,7 @@ export async function runSmoke(
   options: SmokeOptions = {},
   watch: SmokeWatch | (() => string) = {},
 ): Promise<SmokeReport & { skipped: string[]; noInputs?: string[]; excludedByTools?: string[] }> {
-  const { url: currentUrl, requests } = typeof watch === "function" ? { url: watch, requests: undefined } : watch;
+  const { url: currentUrl, requests, dialogs } = typeof watch === "function" ? { url: watch, requests: undefined, dialogs: undefined } : watch;
   const ignored = requestFilter(options.ignoreRequests);
   const firstParty = new Set(
     (options.firstPartyOrigins ?? []).map((o) => {
@@ -171,10 +210,19 @@ export async function runSmoke(
       ranForTool++;
       const startedAt = Date.now();
       const before = currentUrl?.();
+      const stopDialogs = dialogs?.();
       const stopRequests = watchRequests?.();
       const observed = async () => {
-        // Stop recording first, so the listener comes off even if reading the URL throws.
-        const seen = await stopRequests?.();
+        // Keep the dialog listener attached until request settling finishes its
+        // page.evaluate(), so a dialog fired during settle cannot freeze the page.
+        // Stop both before reading the URL so listeners come off even if it throws.
+        let seen: SmokeRequest[] | undefined;
+        let seenDialogs: SmokeDialog[] | undefined;
+        try {
+          seen = await stopRequests?.();
+        } finally {
+          seenDialogs = await stopDialogs?.();
+        }
         const after = currentUrl?.();
         // Without a page URL there is nothing to compare against, and every write counts as the site's own.
         const pageOrigin = before === undefined ? undefined : originOf(before);
@@ -188,6 +236,7 @@ export async function runSmoke(
         return {
           ...(after !== undefined && after !== before ? { navigatedTo: after } : {}),
           ...(writes?.length ? { writes } : {}),
+          ...(seenDialogs?.length ? { dialogs: seenDialogs } : {}),
         };
       };
       let ok = true;

@@ -32,6 +32,17 @@ export interface SmokeRun {
    * during the call, when the runner watched for them.
    */
   writes?: SmokeRequest[];
+  /**
+   * Browser dialogs (alert, confirm, prompt, beforeunload) opened during the
+   * call, when the runner watched for them.
+   */
+  dialogs?: SmokeDialog[];
+}
+
+/** A browser dialog observed during a smoke call. */
+export interface SmokeDialog {
+  type: string;
+  message: string;
 }
 
 /** A request observed during a smoke call. */
@@ -97,6 +108,11 @@ export const SMOKE_RULES = {
     severity: "warning" as Severity,
     description:
       "A tool that declares readOnlyHint was running when a request other than GET, HEAD or OPTIONS went to another origin; often the page's own analytics, but a backend on another host is a write all the same.",
+  },
+  "result-opens-dialog": {
+    severity: "warning" as Severity,
+    description:
+      "The call opened a blocking browser dialog (alert, confirm, prompt, or beforeunload); smoke dismisses it, because an agent cannot answer it and it blocks the page.",
   },
   "untrusted-content-unmarked": {
     severity: "error" as Severity,
@@ -200,6 +216,24 @@ export function judgeRun(run: SmokeRun, budgets: SmokeBudgets = {}): Finding[] {
           "If this is the tool's backend, list its origin in firstPartyOrigins and drop readOnlyHint; if the page sends it on its own, add it to ignoreRequests.",
         ),
       );
+  }
+
+  // Checked on every run, invalid input included: a dialog opened before
+  // validation still blocks the page.
+  if (run.dialogs?.length) {
+    const shown = run.dialogs
+      .slice(0, 3)
+      .map((d) => (d.message ? `${d.type}(${JSON.stringify(d.message)})` : d.type))
+      .join(", ");
+    const more = run.dialogs.length > 3 ? `, and ${run.dialogs.length - 3} more` : "";
+    out.push(
+      make(
+        "result-opens-dialog",
+        run,
+        `${where} opened ${run.dialogs.length === 1 ? "a browser dialog" : `${run.dialogs.length} browser dialogs`}: ${shown}${more}.`,
+        "Return messages or errors in the tool result, and declare consequentialHint for confirmation instead of calling alert(), confirm(), or prompt().",
+      ),
+    );
   }
 
   if (run.kind === "invalid") {

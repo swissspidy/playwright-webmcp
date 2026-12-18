@@ -200,6 +200,29 @@ test("a write to another origin is a warning, not an error", () => {
   assert.doesNotMatch(both.findings[0].message, /analytics/);
 });
 
+test("result-opens-dialog flags browser dialogs on every run, including invalid input", () => {
+  const base = { tool: "t", kind: "valid-minimal" as const, label: "x", args: {}, ok: true, durationMs: 1, result: { ok: true } };
+  assert.deepEqual(judgeRuns([{ ...base, dialogs: [] }]).findings, []);
+
+  const [single] = judgeRuns([{ ...base, dialogs: [{ type: "confirm", message: "Delete?" }] }]).findings;
+  assert.equal(single.ruleId, "result-opens-dialog");
+  assert.equal(single.severity, "warning");
+  assert.match(single.message, /opened a browser dialog: confirm\("Delete\?"\)\.$/);
+
+  const invalid = judgeRuns([{ ...base, kind: "invalid", ok: false, error: "bad input", dialogs: [{ type: "alert", message: "" }] }]);
+  assert.deepEqual(
+    invalid.findings.map((f) => f.ruleId),
+    ["result-opens-dialog"],
+  );
+  assert.match(invalid.findings[0].message, /opened a browser dialog: alert\.$/);
+
+  const many = Array.from({ length: 5 }, (_, i) => ({ type: "alert", message: `m${i}` }));
+  assert.match(
+    judgeRuns([{ ...base, dialogs: many }]).findings[0].message,
+    /opened 5 browser dialogs: alert\("m0"\), alert\("m1"\), alert\("m2"\), and 2 more\.$/,
+  );
+});
+
 test("result-string-json is for encoded objects and arrays, not text that parses as a primitive", () => {
   const base = { tool: "t", kind: "valid-minimal" as const, label: "x", args: {}, ok: true, durationMs: 10 };
   const ids = (result: string) => judgeRuns([{ ...base, result }]).findings.map((f) => f.ruleId);

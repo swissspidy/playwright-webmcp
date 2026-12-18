@@ -77,6 +77,44 @@ test.describe("calling and recording", () => {
       await expect(webmcp.call("add_to_cart", { productId: 1 })).rejects.toThrow(/the cart is closed/);
       expect(await page.evaluate(() => (globalThis as Record<string, unknown>).__attempts as string[])).toEqual(["attempt"]);
     });
+
+    test("call() times out and aborts a hung tool even when it ignores AbortSignal", async ({ page, webmcp }) => {
+      await page.goto("/");
+      await page.evaluate(() => {
+        const mc = document.modelContext!;
+        const state = { started: false, aborted: false, abortCalls: 0 };
+        (globalThis as Record<string, unknown>).__hangState = state;
+        const pageApi = window.__webmcpPage!;
+        const origAbort = pageApi.abort.bind(pageApi);
+        pageApi.abort = (token: string) => {
+          state.abortCalls++;
+          origAbort(token);
+        };
+        mc.executeTool = ((_tool: never, _args: unknown, opts?: { signal?: AbortSignal }) => {
+          state.started = true;
+          if (opts?.signal?.aborted) state.aborted = true;
+          else opts?.signal?.addEventListener("abort", () => (state.aborted = true), { once: true });
+          return new Promise(() => {});
+        }) as typeof mc.executeTool;
+      });
+
+      const controller = new AbortController();
+      await expect(webmcp.call("search_products", { query: "hat" }, { callTimeoutMs: 300, signal: controller.signal })).rejects.toThrow(
+        'Tool "search_products" did not respond within 300 ms',
+      );
+      await expect
+        .poll(() => page.evaluate(() => (globalThis as Record<string, unknown>).__hangState))
+        .toEqual({ started: true, aborted: true, abortCalls: 1 });
+
+      // Aborting the caller's signal after timeout does not send another in-page abort.
+      controller.abort();
+      await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
+      expect(await page.evaluate(() => ((globalThis as Record<string, unknown>).__hangState as { abortCalls: number }).abortCalls)).toBe(1);
+      expect(webmcp.calls()).toEqual([]);
+
+      // Destroying the page context rejects the orphaned evaluate(); it must not surface as an unhandled rejection.
+      await page.goto("about:blank");
+    });
   });
 
   test("failures are recorded and rethrown", async ({ page, webmcp }) => {

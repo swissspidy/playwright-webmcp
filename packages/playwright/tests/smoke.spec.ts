@@ -207,4 +207,90 @@ test.describe("smoke", () => {
     // The body is for the predicate; it is not kept on the run.
     expect(report.runs.find((r) => r.tool === "view_order")?.writes?.[0]).toEqual({ method: "POST", url: expect.stringMatching(/\/graphql$/) });
   });
+
+  test("dialogs opened during or right after a call are dismissed and reported", async ({ page, webmcp }) => {
+    await page.goto("/");
+    await page.evaluate(async () => {
+      const mc = document.modelContext!;
+      await mc.registerTool({
+        name: "ask_confirm",
+        description: "Opens a synchronous confirm dialog and returns whether it was accepted.",
+        inputSchema: { type: "object", properties: {} },
+        execute: async () => ({ accepted: confirm("Delete item?") }),
+      });
+      await mc.registerTool({
+        name: "notify_later",
+        description: "Schedules alerts on a microtask and a zero-delay timer right before returning.",
+        inputSchema: { type: "object", properties: {} },
+        execute: async () => {
+          void Promise.resolve().then(() => alert("microtask"));
+          setTimeout(() => alert("timer"), 0);
+          return { queued: true };
+        },
+      });
+      await mc.registerTool({
+        name: "read_with_dialog",
+        description: "Read-only tool that schedules an alert during the post-call request settle.",
+        inputSchema: { type: "object", properties: {} },
+        annotations: { readOnlyHint: true },
+        execute: async () => {
+          setTimeout(() => alert("during settle"), 0);
+          return { ok: true };
+        },
+      });
+      await mc.registerTool({
+        name: "quiet_read",
+        description: "Read-only tool that opens no dialog.",
+        inputSchema: { type: "object", properties: {} },
+        annotations: { readOnlyHint: true },
+        execute: async () => ({ ok: true }),
+      });
+    });
+
+    const report = await webmcp.smoke({ tools: ["ask_confirm", "notify_later", "read_with_dialog", "quiet_read"] });
+    const runFor = (name: string) => report.runs.find((r) => r.tool === name);
+    expect(runFor("ask_confirm")?.result).toEqual({ accepted: false });
+    expect(runFor("ask_confirm")?.dialogs).toEqual([{ type: "confirm", message: "Delete item?" }]);
+    expect(runFor("notify_later")?.dialogs).toEqual([
+      { type: "alert", message: "microtask" },
+      { type: "alert", message: "timer" },
+    ]);
+    expect(runFor("read_with_dialog")?.dialogs).toEqual([{ type: "alert", message: "during settle" }]);
+    expect(runFor("quiet_read")?.dialogs).toBeUndefined();
+
+    const findings = report.findings.filter((f) => f.ruleId === "result-opens-dialog");
+    expect(findings.map((f) => [f.tool, f.severity]).sort()).toEqual([
+      ["ask_confirm", "warning"],
+      ["notify_later", "warning"],
+      ["read_with_dialog", "warning"],
+    ]);
+
+    // The smoke dialog listener is detached once the run ends, so later listeners can accept dialogs.
+    page.once("dialog", (d) => void d.accept());
+    expect(await page.evaluate(() => confirm("after smoke"))).toBe(true);
+  });
+
+  test("callTimeoutMs stops a hung tool and cancels its invocation", async ({ page, webmcp }) => {
+    await page.goto("/");
+    await page.evaluate(async () => {
+      const state = { aborted: false };
+      (globalThis as Record<string, unknown>).__hangState = state;
+      await document.modelContext!.registerTool({
+        name: "hang",
+        description: "Never resolves, to verify per-call smoke timeouts.",
+        inputSchema: { type: "object", properties: {} },
+        annotations: { readOnlyHint: true },
+        execute: async (_args: unknown, client?: { signal?: AbortSignal }) => {
+          client?.signal?.addEventListener("abort", () => (state.aborted = true), { once: true });
+          return new Promise(() => {});
+        },
+      });
+    });
+
+    const report = await webmcp.smoke({ tools: ["hang"], callTimeoutMs: 300 });
+    expect(report.runs).toHaveLength(1);
+    expect(report.runs[0]).toMatchObject({ tool: "hang", ok: false, error: 'Tool "hang" did not respond within 300 ms' });
+    expect(report.findings.map((f) => f.ruleId)).toContain("result-error-on-valid-input");
+    await expect.poll(() => page.evaluate(() => ((globalThis as Record<string, unknown>).__hangState as { aborted: boolean }).aborted)).toBe(true);
+  });
 });

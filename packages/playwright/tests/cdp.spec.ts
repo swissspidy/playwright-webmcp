@@ -190,6 +190,29 @@ test("a settled invocation is not canceled when its signal aborts later", async 
   expect(session.sent.filter((s) => s.method === "WebMCP.cancelInvocation")).toEqual([]);
 });
 
+test("a response-wait timeout cancels the invocation and detaches its abort listener", async () => {
+  const calls: RecordedCall[] = [];
+  const session = new FakeSession();
+  const collector = new CdpCollector(session, { onCall: (c) => calls.push(c) });
+  await collector.enable();
+  session.emit("WebMCP.toolsAdded", { tools: [{ name: "slow", description: "", frameId: "F1" }] });
+
+  const controller = new AbortController();
+  const pending = collector.invoke("slow", {}, undefined, 50, "fixture", controller.signal);
+  await new Promise((r) => setTimeout(r, 0));
+  session.emit("WebMCP.toolInvoked", { toolName: "slow", frameId: "F1", invocationId: "inv-1", input: "{}" });
+
+  await expect(pending).rejects.toThrow('Tool "slow" did not respond within 50 ms');
+  const cancels = () => session.sent.filter((s) => s.method === "WebMCP.cancelInvocation").map((s) => s.params);
+  expect(cancels()).toEqual([{ invocationId: "inv-1" }]);
+
+  // Aborting after timeout must not send a second cancelInvocation, and a late response is ignored.
+  controller.abort();
+  expect(cancels()).toEqual([{ invocationId: "inv-1" }]);
+  session.emit("WebMCP.toolResponded", { invocationId: "inv-1", status: "Canceled", errorText: "" });
+  expect(calls).toEqual([]);
+});
+
 test("preserves outputSchema through CdpCollector and toolFromRegistry", async () => {
   const session = new FakeSession();
   const collector = new CdpCollector(session);

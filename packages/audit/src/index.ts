@@ -126,7 +126,11 @@ async function auditPageAndLinks(page: Page, url: string, options: AuditOptions,
     const lintResult = lint(snapshot, options.lint ?? {});
     if (crawl) links = await discoverLinks(page, options.url).catch(() => []);
     let smoke: PageAudit["smoke"];
-    if (options.smoke) smoke = await runSmoke(snapshot.tools, (name, args) => webmcp.call(name, args), options.smokeOptions ?? {}, watchPage(page));
+    if (options.smoke) {
+      const smokeOptions = options.smokeOptions ?? {};
+      const callOptions = smokeOptions.callTimeoutMs !== undefined ? { callTimeoutMs: smokeOptions.callTimeoutMs } : undefined;
+      smoke = await runSmoke(snapshot.tools, (name, args) => webmcp.call(name, args, callOptions), smokeOptions, watchPage(page));
+    }
     const result: PageAudit = {
       url,
       status: "ok",

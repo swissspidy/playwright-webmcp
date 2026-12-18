@@ -9,6 +9,9 @@
 import type { RecordedCall } from "@swissspidy/webmcp-lint";
 import { decodeCdpOutput } from "./protocol.js";
 
+/** Default time to wait for a tool invocation to respond once started. */
+export const DEFAULT_CALL_TIMEOUT_MS = 30_000;
+
 const debug = process.env.WEBMCP_DEBUG ? (...args: unknown[]) => console.error(`[webmcp cdp ${new Date().toISOString().slice(11, 23)}]`, ...args) : () => {};
 
 export interface CdpLikeSession {
@@ -234,7 +237,7 @@ export class CdpCollector {
     name: string,
     input: Record<string, unknown>,
     frameId?: string,
-    timeoutMs = 30_000,
+    timeoutMs = DEFAULT_CALL_TIMEOUT_MS,
     via: "fixture" | "agent" = "fixture",
     signal?: AbortSignal,
   ): Promise<Outcome> {
@@ -324,8 +327,7 @@ export class CdpCollector {
     this.flushHeldFor(name);
     ticket.confirmed = true;
     // Cancel through the browser, as an agent would; the tool's own signal aborts and toolcancel fires.
-    // Once the invocation has settled there is nothing left to cancel. A local timeout does not settle it: the
-    // browser may still be running the tool, so the listener stays.
+    // Once the invocation settles or times out (which cancels it), detach the listener.
     let detach = () => {};
     if (signal) {
       const cancel = () => void this.cancelInvocation(invocationId);
@@ -360,6 +362,8 @@ export class CdpCollector {
         () => {
           if (this.tickets.get(invocationId) === ticket) this.tickets.delete(invocationId);
           this.pending.delete(invocationId);
+          detach();
+          void this.cancelInvocation(invocationId);
           reject(new Error(`Tool "${name}" did not respond within ${timeoutMs} ms`));
         },
         Math.max(0, deadline - Date.now()),

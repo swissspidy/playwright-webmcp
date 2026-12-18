@@ -32,6 +32,7 @@ export {
   SMOKE_RULES,
   SAFE_METHODS,
   type ContentResult,
+  type SmokeDialog,
   type SmokeRequest,
   type SmokeRun,
   type SmokeReport,

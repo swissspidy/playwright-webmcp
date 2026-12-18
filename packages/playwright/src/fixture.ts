@@ -28,7 +28,7 @@ import {
   type ToolEvent,
   type ToolSnapshot,
 } from "@swissspidy/webmcp-lint";
-import { CdpCollector } from "./cdp.js";
+import { CdpCollector, DEFAULT_CALL_TIMEOUT_MS } from "./cdp.js";
 import { ObservationStore } from "./observations.js";
 import { inPage } from "./page-api.js";
 import { PromptApiHarness } from "./prompt-api.js";
@@ -83,6 +83,8 @@ export class ToolCanceledError extends Error {
 export interface CallOptions {
   /** How long to wait for the tool to be registered. Default 5000 ms. */
   timeoutMs?: number;
+  /** How long to wait for the tool invocation to respond once started. Default 30000 ms. */
+  callTimeoutMs?: number;
   via?: "fixture" | "agent";
   /** Aborting it cancels the call, as an agent would: the tool's own signal aborts and `toolcancel` fires. */
   signal?: AbortSignal;
@@ -176,7 +178,8 @@ export class WebMCP {
    */
   async smoke(options: SmokeOptions = {}): Promise<SmokeReport & { skipped: string[]; noInputs?: string[]; excludedByTools?: string[] }> {
     const tools = await this.tools();
-    const report = await runSmoke(tools, (name, args) => this.call(name, args), options, watchPage(this.page));
+    const callOptions = options.callTimeoutMs !== undefined ? { callTimeoutMs: options.callTimeoutMs } : undefined;
+    const report = await runSmoke(tools, (name, args) => this.call(name, args, callOptions), options, watchPage(this.page));
     await this.attach(ATTACHMENTS.smoke, { url: this.page.url(), ...report });
     return report;
   }
@@ -440,7 +443,8 @@ export class WebMCP {
   /**
    * Execute a tool through the page's modelContext and record the call.
    * Waits up to `timeoutMs` (default 5000) for the tool to be registered, since
-   * pages register tools after load and native getTools() can lag behind.
+   * pages register tools after load and native getTools() can lag behind, and up
+   * to `callTimeoutMs` (default 30000) for the invocation to respond.
    * A canceled call rejects with ToolCanceledError.
    */
   async call<T = unknown>(name: string, args: Record<string, unknown> = {}, options: CallOptions = {}): Promise<T> {
@@ -463,7 +467,7 @@ export class WebMCP {
     try {
       for (;;) {
         try {
-          return await this.callOnce<T>(name, args, options.via ?? "fixture", signal);
+          return await this.callOnce<T>(name, args, options.via ?? "fixture", signal, options.callTimeoutMs);
         } catch (err) {
           if (!(err instanceof ToolNotFoundError) || Date.now() >= deadline) throw err;
           await new Promise((resolve) => setTimeout(resolve, 100));
@@ -559,14 +563,20 @@ export class WebMCP {
     );
   }
 
-  private async callOnce<T>(name: string, args: Record<string, unknown>, via: "fixture" | "agent", signal?: AbortSignal): Promise<T> {
+  private async callOnce<T>(
+    name: string,
+    args: Record<string, unknown>,
+    via: "fixture" | "agent",
+    signal?: AbortSignal,
+    callTimeoutMs = DEFAULT_CALL_TIMEOUT_MS,
+  ): Promise<T> {
     if (process.env.WEBMCP_DEBUG)
       console.error(
         `[webmcp call ${new Date().toISOString().slice(11, 23)}] ${name} via=${via} cdp=${Boolean(this.cdp?.enabled && this.cdp.find(name))} url=${this.page.url()}`,
       );
     if (signal?.aborted) throw new ToolCanceledError(`Tool "${name}" was canceled before it started`);
     if (this.cdp?.enabled && this.cdp.find(name)) {
-      const outcome = await this.cdp.invoke(name, args, undefined, undefined, via, signal);
+      const outcome = await this.cdp.invoke(name, args, undefined, callTimeoutMs, via, signal);
       if (outcome.canceled) throw new ToolCanceledError(`Tool "${name}" was canceled: ${outcome.error}`);
       if (!outcome.ok) throw new Error(`Tool "${name}" failed: ${outcome.error}`);
       return decodeCdpOutput(outcome.result) as T;
@@ -600,10 +610,20 @@ export class WebMCP {
     // Finding the owner frame takes time; a cancel during it must not slip past the listener.
     if (signal?.aborted) throw new ToolCanceledError(`Tool "${name}" was canceled before it started`);
     signal?.addEventListener("abort", abort, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let outcome;
     try {
-      outcome = await inPage(owner, (api, [toolName, toolArgs, abortToken]) => api.execute(toolName, toolArgs, { abortToken }), [name, args, token] as const);
+      const execution = inPage(owner, (api, [toolName, toolArgs, abortToken]) => api.execute(toolName, toolArgs, { abortToken }), [name, args, token] as const);
+      outcome = await new Promise<Awaited<typeof execution>>((resolve, reject) => {
+        timer = setTimeout(() => {
+          abort();
+          reject(new Error(`Tool "${name}" did not respond within ${callTimeoutMs} ms`));
+        }, callTimeoutMs);
+        // Attach both handlers directly so a late rejection after timeout is absorbed.
+        execution.then(resolve, reject);
+      });
     } finally {
+      clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
     }
     const entry: RecordedCall = {

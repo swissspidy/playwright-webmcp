@@ -106,4 +106,4 @@ for (const page of report.pages)
   console.log(page.url, page.lint?.findings.length, page.smoke?.runs.length);
 ```
 
-`smokeOptions` accepts everything `webmcp.smoke()` does: `tools` (names or a predicate), `all`, `kinds`, `ignoreRequests`, `firstPartyOrigins`, `maxBoundary`, `maxInvalid`, `maxResultChars`, `maxDurationMs`. See the [repository README](https://github.com/swissspidy/playwright-webmcp#readme) for the rules.
+`smokeOptions` accepts everything `webmcp.smoke()` does: `tools` (names or a predicate), `all`, `kinds`, `callTimeoutMs`, `ignoreRequests`, `firstPartyOrigins`, `maxBoundary`, `maxInvalid`, `maxResultChars`, `maxDurationMs`. See the [repository README](https://github.com/swissspidy/playwright-webmcp#readme) for the rules.
