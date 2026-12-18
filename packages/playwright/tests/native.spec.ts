@@ -13,9 +13,12 @@ test.describe("Playwright's page.webmcp", () => {
       inputSchema: { type: "object", required: ["query"], properties: { query: { type: "string" } } },
     });
     await expect(page.webmcp).not.toHaveTool("checkout");
-    // Child frames also expose their own frame.webmcp (in Chrome 161+, page.webmcp may also include same-origin iframe tools).
+    // Each frame's webmcp lists only the tools that frame registered. getTools() returns every frame's tools; Playwright 1.66
+    // filters them by the registering document, which Chrome 160+ reports as `source` (1.65 only knew the older `window`).
     const reviews = page.frames().find((f) => f !== page.mainFrame())!;
     await expect(reviews.webmcp).toHaveTool("list_reviews");
+    await expect(page.webmcp).not.toHaveTool("list_reviews");
+    await expect(reviews.webmcp).not.toHaveTool("search_products");
   });
 
   test("toHaveTool explains what does not match", async ({ page }) => {

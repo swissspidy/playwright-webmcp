@@ -61,7 +61,7 @@
     "@swissspidy/webmcp-lint": "workspace:*"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.0",
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   }
