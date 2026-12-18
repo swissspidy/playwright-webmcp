@@ -1,4 +1,5 @@
-import { test, expect, type SmokeOptions } from "../src/index.js";
+import type { Page } from "@playwright/test";
+import { test, expect, runSmoke, watchPage, type SmokeOptions, type ToolSnapshot } from "../src/index.js";
 
 test.describe("smoke", () => {
   test("only read-only tools run by default", async ({ page, webmcp }) => {
@@ -292,5 +293,89 @@ test.describe("smoke", () => {
     expect(report.runs[0]).toMatchObject({ tool: "hang", ok: false, error: 'Tool "hang" did not respond within 300 ms' });
     expect(report.findings.map((f) => f.ruleId)).toContain("result-error-on-valid-input");
     await expect.poll(() => page.evaluate(() => ((globalThis as Record<string, unknown>).__hangState as { aborted: boolean }).aborted)).toBe(true);
+  });
+
+  test("watchPage bounds the post-call flush and detaches listeners when evaluate never settles", async () => {
+    test.setTimeout(10_000);
+    const makeBlockedPage = () => {
+      const dialogListeners = new Set<unknown>();
+      const requestListeners = new Set<unknown>();
+      const pending: Array<(err: Error) => void> = [];
+      let dialogsAttached = 0;
+      let requestsAttached = 0;
+      const context = {
+        on: (event: string, fn: unknown) => {
+          if (event === "request") {
+            requestsAttached++;
+            requestListeners.add(fn);
+          }
+        },
+        off: (event: string, fn: unknown) => {
+          if (event === "request") requestListeners.delete(fn);
+        },
+      };
+      const fakePage = {
+        url: () => "https://shop.test/",
+        context: () => context,
+        on: (event: string, fn: unknown) => {
+          if (event === "dialog") {
+            dialogsAttached++;
+            dialogListeners.add(fn);
+          }
+        },
+        off: (event: string, fn: unknown) => {
+          if (event === "dialog") dialogListeners.delete(fn);
+        },
+        evaluate: () =>
+          new Promise((_resolve, reject) => {
+            pending.push(reject);
+          }),
+      } as unknown as Page;
+      return {
+        page: fakePage,
+        dialogListeners,
+        requestListeners,
+        pending,
+        counts: () => ({ dialogsAttached, requestsAttached }),
+      };
+    };
+
+    const baseTool: ToolSnapshot = {
+      name: "freeze",
+      description: "Blocks the renderer.",
+      inputSchema: { type: "object", properties: {} },
+      origin: "https://shop.test",
+      frame: 0,
+      source: "imperative",
+    };
+    const readOnlyTool: ToolSnapshot = { ...baseTool, name: "freeze_read", annotations: { readOnlyHint: true } };
+    const timedOut = async (name: string) => {
+      throw new Error(`Tool "${name}" did not respond within 100 ms`);
+    };
+
+    const writeCase = makeBlockedPage();
+    const readCase = makeBlockedPage();
+    const [writeReport, readReport] = await Promise.all([
+      runSmoke([baseTool], timedOut, { tools: ["freeze"] }, watchPage(writeCase.page)),
+      runSmoke([readOnlyTool], timedOut, {}, watchPage(readCase.page)),
+    ]);
+
+    expect(writeReport.runs).toHaveLength(1);
+    expect(writeReport.runs[0]).toMatchObject({ tool: "freeze", ok: false, error: 'Tool "freeze" did not respond within 100 ms' });
+    expect(writeCase.counts()).toEqual({ dialogsAttached: 1, requestsAttached: 0 });
+    expect(writeCase.dialogListeners.size).toBe(0);
+    expect(writeCase.pending).toHaveLength(1);
+
+    // Read-only calls share the timed-out flush between requests() and dialogs() instead of waiting twice.
+    expect(readReport.runs).toHaveLength(1);
+    expect(readReport.runs[0]).toMatchObject({ tool: "freeze_read", ok: false, error: 'Tool "freeze_read" did not respond within 100 ms' });
+    expect(readCase.counts()).toEqual({ dialogsAttached: 1, requestsAttached: 1 });
+    expect(readCase.dialogListeners.size).toBe(0);
+    expect(readCase.requestListeners.size).toBe(0);
+    expect(readCase.pending).toHaveLength(1);
+
+    // Rejecting orphaned evaluations after the page closes must not cause unhandled rejections.
+    for (const reject of [...writeCase.pending, ...readCase.pending]) reject(new Error("Target page closed"));
+    await new Promise((r) => setTimeout(r, 0));
   });
 });

@@ -107,7 +107,7 @@ export interface SmokeWatch {
 
 /** How long no new request must arrive after a call before its requests are counted. */
 const SETTLE_QUIET_MS = 100;
-/** The most a call's request watch waits for that quiet period. */
+/** The most a call's request watch waits for that quiet period, or a page-turn flush waits on the renderer. */
 const SETTLE_MAX_MS = 1000;
 
 /**
@@ -116,12 +116,22 @@ const SETTLE_MAX_MS = 1000;
  * service worker the tool reaches counts too).
  */
 export function watchPage(page: Page): SmokeWatch {
-  // Counts completed post-call page-turn flushes so dialogs() skips repeating
-  // the round trip when requests() has already run it for the same call.
+  // Counts post-call page-turn flushes (completed or timed out) so dialogs()
+  // skips repeating the round trip when requests() has already run it for the same call.
   let flushCount = 0;
   const flushPageTurn = async () => {
-    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0))).catch(() => {});
-    flushCount++;
+    // Bound the round trip so a blocked renderer cannot stall smoke or leave
+    // listeners attached after a call returns or times out.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, SETTLE_MAX_MS);
+    });
+    try {
+      await Promise.race([page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0))).catch(() => {}), deadline]);
+    } finally {
+      clearTimeout(timer);
+      flushCount++;
+    }
   };
   return {
     url: () => page.url(),
