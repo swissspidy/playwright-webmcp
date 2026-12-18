@@ -8,3 +8,8 @@ allowBuilds:
   esbuild: false
   lmdb: false
   msgpackr-extract: false
+# Playwright 1.66.1 is younger than pnpm's minimum release age (one day). Remove these once it is older.
+minimumReleaseAgeExclude:
+  - "@playwright/test@1.66.1"
+  - playwright-core@1.66.1
+  - playwright@1.66.1
