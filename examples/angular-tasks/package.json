@@ -10,11 +10,11 @@
     "test": "playwright test"
   },
   "dependencies": {
-    "@angular/common": "^22.3.2",
-    "@angular/compiler": "^22.3.2",
-    "@angular/core": "^22.3.2",
-    "@angular/forms": "^22.3.2",
-    "@angular/platform-browser": "^22.3.2",
+    "@angular/common": "^22.3.3",
+    "@angular/compiler": "^22.3.3",
+    "@angular/core": "^22.3.3",
+    "@angular/forms": "^22.3.3",
+    "@angular/platform-browser": "^22.3.3",
     "rxjs": "~7.8.2",
     "tslib": "^2.9.1"
   },
