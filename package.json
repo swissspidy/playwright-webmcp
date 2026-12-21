@@ -28,10 +28,10 @@
   },
   "devDependencies": {
     "@changesets/changelog-github": "^2.0.1",
-    "@changesets/cli": "^3.1.0",
+    "@changesets/cli": "^3.2.0",
     "@playwright/test": "1.66.1",
-    "@types/node": "^26.6.11",
-    "prettier": "^3.10.2",
+    "@types/node": "^26.6.12",
+    "prettier": "^3.10.3",
     "publint": "^0.3.25",
     "typescript": "^7.0.2"
   }

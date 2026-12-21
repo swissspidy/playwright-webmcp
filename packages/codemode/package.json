@@ -69,10 +69,10 @@
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
     "playwright": "1.66.1",
-    "puppeteer-core": "^26.0.0",
+    "puppeteer-core": "^26.1.0",
     "typescript": "^7.0.2"
   }
 }
