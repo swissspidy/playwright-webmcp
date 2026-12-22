@@ -1,5 +1,11 @@
 # @swissspidy/webmcp-lint
 
+## 0.8.1
+
+### Patch Changes
+
+- [#147](https://github.com/swissspidy/playwright-webmcp/pull/147) [`4985665`](https://github.com/swissspidy/playwright-webmcp/commit/4985665d43c8942cba53c6fd7405ec5cb2c70fe1) Thanks [@akshit9162](https://github.com/akshit9162)! - `description-injection` now flags "system override" and a tool asking to be preferred over another tool by name.
+
 ## 0.8.0
 
 ### Minor Changes
