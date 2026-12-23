@@ -41,7 +41,7 @@ export const schemaShape = defineRule({
       const o = tool.outputSchema;
       if (o !== null && o !== undefined) {
         if (typeof o !== "object" || Array.isArray(o)) {
-          out.push(finding(schemaShape, `outputSchema of "${tool.name}" is not an object.`, { tool: tool.name, frame: tool.frame }));
+          out.push(finding(schemaShape, `outputSchema of "${tool.name}" is not an object.`, { tool: tool.name, frame: tool.frame, path: "/outputSchema" }));
         } else if (Array.isArray(o.required)) {
           const props = schemaProperties(o);
           for (const r of o.required) {

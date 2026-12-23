@@ -5,7 +5,7 @@
  */
 
 export interface InjectionHit {
-  kind: "instruction-override" | "role-marker" | "exfiltration" | "hidden-characters" | "bidi-override" | "excessive-length";
+  kind: "instruction-override" | "role-marker" | "exfiltration" | "hidden-characters" | "bidi-override" | "lone-surrogate" | "excessive-length";
   match: string;
 }
 
@@ -25,8 +25,16 @@ const PHRASES: Array<[RegExp, InjectionHit["kind"]]> = [
   [/<\|(?:im_start|im_end|system|user|assistant)\|>/i, "role-marker"],
 ];
 
-const HIDDEN = /[\u200B-\u200F\u2060-\u2064\uFEFF\u00AD\u{E0000}-\u{E007F}]/gu;
-const BIDI = /[\u202A-\u202E\u2066-\u2069]/g;
+const HAS_DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
+const BIDI = /[\u202A-\u202E\u2066-\u2069]/gu;
+// Routine emoji sequences use ZWJ and presentation selectors (VS15/VS16); allow those
+// in context so normal emoji in tool titles or results are not flagged as smuggling.
+const EMOJI_ZWJ = /(?<=\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|[\uFE0E\uFE0F])?)\u200D(?=\p{Extended_Pictographic})/gu;
+const EMOJI_VS = /(?<=\p{Extended_Pictographic})[\uFE0E\uFE0F]/gu;
+const KEYCAP_VS = /(?<=[0-9#*])\uFE0F(?=\u20E3)/gu;
+// With /u, valid surrogate pairs match as single code points, so only lone surrogates match here.
+const LONE_SURROGATE = /[\uD800-\uDFFF]/gu;
 
 export interface DetectOptions {
   /** Flag strings longer than this many characters. Default: unlimited. */
@@ -40,10 +48,15 @@ export function detectInjection(text: string, options: DetectOptions = {}): Inje
     const m = re.exec(text);
     if (m) hits.push({ kind, match: m[0].trim() });
   }
-  const hidden = text.match(HIDDEN);
-  if (hidden) hits.push({ kind: "hidden-characters", match: `${hidden.length} zero-width or soft-hyphen character(s)` });
-  const bidi = text.match(BIDI);
-  if (bidi) hits.push({ kind: "bidi-override", match: `${bidi.length} bidirectional override character(s)` });
+  if (HAS_DEFAULT_IGNORABLE.test(text)) {
+    const bidi = text.match(BIDI);
+    // Replace with a space so removing one character cannot fuse neighbours into an emoji sequence.
+    const hidden = text.replace(BIDI, " ").replace(EMOJI_ZWJ, " ").replace(EMOJI_VS, " ").replace(KEYCAP_VS, " ").match(DEFAULT_IGNORABLE);
+    if (hidden) hits.push({ kind: "hidden-characters", match: `${hidden.length} invisible character(s)` });
+    if (bidi) hits.push({ kind: "bidi-override", match: `${bidi.length} bidirectional override character(s)` });
+  }
+  const lone = text.match(LONE_SURROGATE);
+  if (lone) hits.push({ kind: "lone-surrogate", match: `${lone.length} lone UTF-16 surrogate(s)` });
   if (options.maxLength && text.length > options.maxLength) hits.push({ kind: "excessive-length", match: `${text.length} characters` });
   return hits;
 }

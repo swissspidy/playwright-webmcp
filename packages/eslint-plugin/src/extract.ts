@@ -147,7 +147,7 @@ export function nodeAtPath(obj: ESTree.ObjectExpression, path: string, resolve: 
   return current;
 }
 
-const NL_FIELDS = ["title", "description", "inputSchema", "annotations"] as const;
+const NL_FIELDS = ["title", "description", "inputSchema", "outputSchema", "annotations"] as const;
 const TOOL_FIELDS = ["name", ...NL_FIELDS] as const;
 
 /**
