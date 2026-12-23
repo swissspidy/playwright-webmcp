@@ -7,7 +7,7 @@ test.describe("mock and replay", () => {
     await webmcp.mock("add_to_cart", ({ quantity }) => ({ items: 1, total: 999 * Number(quantity ?? 1) }));
     expect(await webmcp.call("add_to_cart", { productId: 1, quantity: 2 })).toEqual({ items: 1, total: 1998 });
     const fromPage = await executeToolInPage(page, "add_to_cart", { productId: 1 });
-    expect(JSON.parse(fromPage as string)).toEqual({ items: 1, total: 999 });
+    expect(typeof fromPage === "string" ? JSON.parse(fromPage) : fromPage).toEqual({ items: 1, total: 999 });
     expect(webmcp.calls().map((c) => c.via)).toEqual(["fixture", "api"]);
 
     await webmcp.mock("search_products", { error: "search backend down" });

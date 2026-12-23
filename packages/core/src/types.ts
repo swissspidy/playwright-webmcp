@@ -163,6 +163,10 @@ export interface RecordedCall {
   args: Record<string, unknown>;
   result?: unknown;
   error?: string;
+  /** Exception name when a call rejected (for example `ToolExecutionError`, `OperationError`, or `AbortError`). */
+  errorName?: string;
+  /** JSON-safe copy of the rejection's `cause` (such as `ToolExecutionError.cause`), when present. */
+  errorCause?: unknown;
   startedAt: number;
   durationMs: number;
   /**

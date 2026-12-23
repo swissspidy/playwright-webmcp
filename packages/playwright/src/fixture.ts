@@ -632,12 +632,22 @@ export class WebMCP {
       startedAt,
       durationMs: Date.now() - startedAt,
       via,
-      ...(outcome.ok ? { result: outcome.result } : { error: outcome.error }),
-      ...(!outcome.ok && outcome.canceled ? { canceled: true } : {}),
+      ...(outcome.ok
+        ? { result: outcome.result }
+        : {
+            error: outcome.error,
+            ...(outcome.errorName ? { errorName: outcome.errorName } : {}),
+            ...(outcome.errorCause !== undefined ? { errorCause: outcome.errorCause } : {}),
+            ...(outcome.canceled ? { canceled: true } : {}),
+          }),
     };
     this.observations.recordObserved(entry, true);
     if (!outcome.ok && outcome.canceled) throw new ToolCanceledError(`Tool "${name}" was canceled: ${outcome.error}`);
-    if (!outcome.ok) throw new Error(`Tool "${name}" failed: ${outcome.error}`);
+    if (!outcome.ok) {
+      const err = new Error(`Tool "${name}" failed: ${outcome.error}`, outcome.errorCause !== undefined ? { cause: outcome.errorCause } : undefined);
+      if (outcome.errorName) err.name = outcome.errorName;
+      throw err;
+    }
     return outcome.result as T;
   }
 

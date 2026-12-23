@@ -28,6 +28,7 @@ export interface ToolAnnotations {
   readOnly?: boolean;
   untrustedContent?: boolean;
   consequential?: boolean;
+  debugging?: boolean;
   [key: string]: unknown;
 }
 
@@ -43,12 +44,13 @@ export interface ToolInfo {
 }
 
 export type InvokeOutcome =
-  | { status: "completed"; output: unknown }
+  /** `parsed` is set when `output` is already a decoded JS value (e.g. from `Tool#execute()`), not a JSON-encoded string. */
+  | { status: "completed"; output: unknown; parsed?: boolean }
   /** `stale` is set when the browser refused the invocation itself, e.g. because the registration is gone. */
-  | { status: "error"; error: string; stale?: boolean }
+  | { status: "error"; error: string; stale?: boolean; errorName?: string }
   | { status: "canceled" }
   /** The tool's document navigated away while the call was pending; `output` is set when the tool answered first. */
-  | { status: "navigated"; url: string; output?: unknown };
+  | { status: "navigated"; url: string; output?: unknown; parsed?: boolean };
 
 export class WebMcpUnsupportedError extends Error {
   override name = "WebMcpUnsupportedError";

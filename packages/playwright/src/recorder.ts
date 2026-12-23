@@ -82,6 +82,15 @@ export const RECORDER_SOURCE =
   const safe = pageApi.toJson;
   // executeTool() resolves with the result serialized to a string; record the value it encodes.
   const fromExecuteTool = pageApi.decodeResult;
+  function errorFields(err) {
+    const d = pageApi.describeError(err);
+    return {
+      error: d.error,
+      ...(d.errorName ? { errorName: d.errorName } : {}),
+      ...(d.errorCause !== undefined ? { errorCause: d.errorCause } : {}),
+      ...(d.canceled ? { canceled: true } : {}),
+    };
+  }
   // Mocks installed from the test take over inside the execute wrapper, so no
   // re-registration is needed (the API rejects duplicate names).
   const mocks = (window.__webmcpMocks = window.__webmcpMocks || Object.create(null));
@@ -109,8 +118,7 @@ export const RECORDER_SOURCE =
         report({ kind: "call", name, args: safe(args), result: safe(result), startedAt, durationMs: Date.now() - startedAt, via: "api" });
         return result;
       } catch (err) {
-        const canceled = Boolean(err && err.name === "AbortError");
-        report({ kind: "call", name, args: safe(args), error: String((err && err.message) || err), startedAt, durationMs: Date.now() - startedAt, via: "api", ...(canceled ? { canceled } : {}) });
+        report({ kind: "call", name, args: safe(args), ...errorFields(err), startedAt, durationMs: Date.now() - startedAt, via: "api" });
         throw err;
       }
     };
@@ -196,8 +204,7 @@ export const RECORDER_SOURCE =
           if (!fromFixture) report({ kind: "call", name, args: safe(parsedArgs), result: fromExecuteTool(result), startedAt, durationMs: Date.now() - startedAt, via: "api" });
           return result;
         } catch (err) {
-          const canceled = Boolean(err && err.name === "AbortError");
-          if (!fromFixture) report({ kind: "call", name, args: safe(parsedArgs), error: String((err && err.message) || err), startedAt, durationMs: Date.now() - startedAt, via: "api", ...(canceled ? { canceled } : {}) });
+          if (!fromFixture) report({ kind: "call", name, args: safe(parsedArgs), ...errorFields(err), startedAt, durationMs: Date.now() - startedAt, via: "api" });
           throw err;
         } finally {
           if (name) {
@@ -207,6 +214,56 @@ export const RECORDER_SOURCE =
         }
       };
     }
+  }
+  function installToolProto() {
+    if (!pageApi.available()) return;
+    const ToolCtor = window.Tool;
+    const proto = typeof ToolCtor === "function" ? ToolCtor.prototype : null;
+    if (!proto || proto[marker] || typeof proto.execute !== "function") return;
+    const origExecute = proto.execute;
+    const wrapped = async function (args, options) {
+      const fromFixture = Boolean(options && options.__playwrightWebmcp);
+      let callOptions = options;
+      if (fromFixture) {
+        const { __playwrightWebmcp: _ignored, ...rest } = options;
+        callOptions = rest;
+      }
+      let name;
+      try {
+        name = this && typeof this.name === "string" ? this.name : undefined;
+      } catch {}
+      if (!name) return origExecute.call(this, args, callOptions);
+      const startedAt = Date.now();
+      const recordedArgs = safe(args === undefined ? {} : args);
+      suppressCounts[name] = (suppressCounts[name] || 0) + 1;
+      try {
+        const result = await origExecute.call(this, args, callOptions);
+        // Tool#execute() resolves to a parsed JSON value (not a JSON string), so keep strings verbatim.
+        if (!fromFixture) {
+          report({
+            kind: "call",
+            name,
+            args: recordedArgs,
+            ...(result === undefined ? {} : { result: safe(result) }),
+            startedAt,
+            durationMs: Date.now() - startedAt,
+            via: "api",
+          });
+        }
+        return result;
+      } catch (err) {
+        if (!fromFixture) report({ kind: "call", name, args: recordedArgs, ...errorFields(err), startedAt, durationMs: Date.now() - startedAt, via: "api" });
+        throw err;
+      } finally {
+        suppressCounts[name]--;
+        if (suppressCounts[name] <= 0) delete suppressCounts[name];
+      }
+    };
+    wrapped.__webmcpProtoWrapped = true;
+    try {
+      proto.execute = wrapped;
+      if (proto.execute === wrapped) Object.defineProperty(proto, marker, { value: true });
+    } catch {}
   }
   window.__webmcpInstallMock = async function (name) {
     if (!pageApi.available()) throw new Error("No WebMCP API to mock on");
@@ -222,6 +279,7 @@ export const RECORDER_SOURCE =
   const tryInstall = () => {
     install(window.toolManager);
     install(document.modelContext);
+    installToolProto();
   };
   tryInstall();
   document.addEventListener("DOMContentLoaded", tryInstall, { once: true });

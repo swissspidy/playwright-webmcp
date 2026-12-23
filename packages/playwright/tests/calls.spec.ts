@@ -54,12 +54,20 @@ test.describe("calling and recording", () => {
       // what the browser underneath would have accepted; it only checks what was sent.
       await page.evaluate(() => {
         const mc = document.modelContext!;
+        const toolProto = (window as unknown as { Tool?: { prototype?: { execute?: unknown } } }).Tool?.prototype;
         const seen: string[] = [];
         (globalThis as Record<string, unknown>).__attempts = seen;
-        mc.executeTool = (async (_tool: never, args: unknown) => {
-          seen.push(typeof args);
-          return JSON.stringify({ echoed: args });
-        }) as typeof mc.executeTool;
+        if (toolProto && typeof toolProto.execute === "function") {
+          toolProto.execute = async (args: unknown) => {
+            seen.push(typeof args);
+            return { echoed: args };
+          };
+        } else {
+          mc.executeTool = (async (_tool: never, args: unknown) => {
+            seen.push(typeof args);
+            return JSON.stringify({ echoed: args });
+          }) as typeof mc.executeTool;
+        }
       });
       expect(await webmcp.call("search_products", { query: "hat" })).toEqual({ echoed: { query: "hat" } });
       expect(await page.evaluate(() => (globalThis as Record<string, unknown>).__attempts as string[])).toEqual(["object"]);
@@ -67,12 +75,15 @@ test.describe("calling and recording", () => {
       // An error from the tool is rethrown, not retried: a tool that writes must not run twice.
       await page.evaluate(() => {
         const mc = document.modelContext!;
+        const toolProto = (window as unknown as { Tool?: { prototype?: { execute?: unknown } } }).Tool?.prototype;
         const seen = (globalThis as Record<string, unknown>).__attempts as string[];
         seen.length = 0;
-        mc.executeTool = (async () => {
+        const fail = async () => {
           seen.push("attempt");
           throw new Error("the cart is closed");
-        }) as typeof mc.executeTool;
+        };
+        if (toolProto && typeof toolProto.execute === "function") toolProto.execute = fail;
+        else mc.executeTool = fail as typeof mc.executeTool;
       });
       await expect(webmcp.call("add_to_cart", { productId: 1 })).rejects.toThrow(/the cart is closed/);
       expect(await page.evaluate(() => (globalThis as Record<string, unknown>).__attempts as string[])).toEqual(["attempt"]);
@@ -82,6 +93,7 @@ test.describe("calling and recording", () => {
       await page.goto("/");
       await page.evaluate(() => {
         const mc = document.modelContext!;
+        const toolProto = (window as unknown as { Tool?: { prototype?: { execute?: unknown } } }).Tool?.prototype;
         const state = { started: false, aborted: false, abortCalls: 0 };
         (globalThis as Record<string, unknown>).__hangState = state;
         const pageApi = window.__webmcpPage!;
@@ -90,12 +102,17 @@ test.describe("calling and recording", () => {
           state.abortCalls++;
           origAbort(token);
         };
-        mc.executeTool = ((_tool: never, _args: unknown, opts?: { signal?: AbortSignal }) => {
+        const hang = (opts?: { signal?: AbortSignal }) => {
           state.started = true;
           if (opts?.signal?.aborted) state.aborted = true;
           else opts?.signal?.addEventListener("abort", () => (state.aborted = true), { once: true });
           return new Promise(() => {});
-        }) as typeof mc.executeTool;
+        };
+        if (toolProto && typeof toolProto.execute === "function") {
+          toolProto.execute = (_args: unknown, opts?: { signal?: AbortSignal }) => hang(opts);
+        } else {
+          mc.executeTool = ((_tool: never, _args: unknown, opts?: { signal?: AbortSignal }) => hang(opts)) as typeof mc.executeTool;
+        }
       });
 
       const controller = new AbortController();

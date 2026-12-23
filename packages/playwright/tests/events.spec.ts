@@ -117,7 +117,9 @@ test("with CDP, cancel() reaches a call the page made itself, as it would an age
   const outcome = page.evaluate(async () => {
     const mc = document.modelContext!;
     const tool = (await mc.getTools()).find((t) => t.name === "place_order")!;
-    return mc.executeTool(tool, {}).then(
+    const exec = (tool as unknown as { execute?: (input?: Record<string, unknown>) => Promise<unknown> }).execute;
+    const pending = typeof exec === "function" ? exec.call(tool, {}) : mc.executeTool(tool, {});
+    return pending.then(
       () => "resolved",
       () => "rejected",
     );

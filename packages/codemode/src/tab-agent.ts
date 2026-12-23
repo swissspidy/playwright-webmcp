@@ -7,9 +7,9 @@
  *
  * It lists the document's tools through `document.modelContext` (and again on every `toolchange`),
  * and runs tools on request, over a `chrome.runtime` port named after the channel. Each listing
- * gives every tool snapshot an id, and a call names the snapshot to run: `executeTool()` refuses a
- * snapshot whose registration was replaced, which is reported as stale so the call can be retried
- * against the current registration.
+ * gives every tool snapshot an id, and a call names the snapshot to run: `tool.execute()` (or
+ * `executeTool()` on older builds) refuses a snapshot whose registration was replaced, which is
+ * reported as stale so the call can be retried against the current registration.
  *
  * Messages to the extension: `hello` (with `supported`), `tools`, `result`. Messages from it:
  * `list`, `keep` (the snapshot ids of a listing and before it that are still in use), `invoke`,
@@ -64,9 +64,14 @@ export function tabAgent(channel: string): void {
     }
     // A newer listing has started; it reports the newer state.
     if (n !== listing || !port) return;
+    const hasToolManager = Boolean((window as any).toolManager);
     const out: unknown[] = [];
     for (const tool of tools) {
       if (!ownTool(tool)) continue;
+      // A ToolManagerTool registered without naturalLanguageProperties is document-to-document only.
+      if (hasToolManager && tool.description === "" && !tool.title && tool.inputSchema === null && tool.outputSchema === null && tool.annotations === null) {
+        continue;
+      }
       const id = String(++nextId);
       snapshots.set(id, tool);
       const annotations = tool.annotations ?? undefined;
@@ -80,6 +85,7 @@ export function tabAgent(channel: string): void {
           ...(annotations.readOnlyHint !== undefined ? { readOnly: annotations.readOnlyHint } : {}),
           ...(annotations.untrustedContentHint !== undefined ? { untrustedContent: annotations.untrustedContentHint } : {}),
           ...(annotations.consequentialHint !== undefined ? { consequential: annotations.consequentialHint } : {}),
+          ...(annotations.debugging !== undefined ? { debugging: annotations.debugging } : {}),
         },
       });
     }
@@ -93,19 +99,26 @@ export function tabAgent(channel: string): void {
     }
     const controller = new AbortController();
     running.set(message.id, controller);
+    const direct = typeof tool.execute === "function";
     try {
-      const output = await mc.executeTool(tool, message.input ?? {}, { signal: controller.signal });
-      post({ type: "result", id: message.id, ok: true, output });
+      const output = direct
+        ? await tool.execute(message.input ?? {}, { signal: controller.signal })
+        : await mc.executeTool(tool, message.input ?? {}, { signal: controller.signal });
+      post({ type: "result", id: message.id, ok: true, output, ...(direct ? { parsed: true } : {}) });
     } catch (err: any) {
       const name = err?.name;
       const text = err && typeof err === "object" && "message" in err ? String(err.message) : String(err);
+      // When ToolExecutionError is implemented, userland rejections from Tool#execute() are wrapped in it
+      // and cannot spoof a platform NotFoundError; older builds fall back to matching the message.
+      const stale = name === "NotFoundError" && ((direct && typeof g.ToolExecutionError === "function") || /not found or is not accessible/.test(text));
       post({
         type: "result",
         id: message.id,
         ok: false,
         error: text,
+        ...(typeof name === "string" && name ? { errorName: name } : {}),
         // Refused before it ran: the snapshot's registration is gone.
-        stale: name === "NotFoundError" && /not found or is not accessible/.test(text),
+        stale,
         canceled: name === "AbortError" && controller.signal.aborted,
       });
     } finally {

@@ -23,9 +23,8 @@ test.describe("cross-origin exposure", () => {
   test("remote tools execute through the bridge with the embedder's origin checked", async ({ page, webmcp }) => {
     await page.goto("/embed.html");
     const quote = await executeToolInPage(page, "partner_quote", { country: "CH", weightKg: 2 }, { fromOrigins: ["http://127.0.0.1:4173"] });
-    // executeTool() resolves with the JSON-serialized result, as the specification says.
-    expect(typeof quote).toBe("string");
-    expect(JSON.parse(quote as string)).toEqual({ country: "CH", weightKg: 2, price: 15, currency: "CHF" });
+    // Tool#execute() resolves with the parsed JSON value; legacy executeTool() resolves with a JSON string.
+    expect(typeof quote === "string" ? JSON.parse(quote) : quote).toEqual({ country: "CH", weightKg: 2, price: 15, currency: "CHF" });
     const denied = await page.evaluate(async () => {
       const mc = document.modelContext!;
       const tools = await mc.getTools({ fromOrigins: ["http://127.0.0.1:4173"] });
@@ -59,7 +58,7 @@ test.describe("cross-origin exposure", () => {
     await webmcp.mock("partner_quote", { result: { price: 1, currency: "CHF", mocked: true } });
     await expect(webmcp).toReachTool("partner_quote");
     const viaEmbedder = await executeToolInPage(page, "partner_quote", { country: "CH" }, { fromOrigins: ["http://127.0.0.1:4173"] });
-    expect(JSON.parse(viaEmbedder as string)).toEqual({ price: 1, currency: "CHF", mocked: true });
+    expect(typeof viaEmbedder === "string" ? JSON.parse(viaEmbedder) : viaEmbedder).toEqual({ price: 1, currency: "CHF", mocked: true });
     expect(await webmcp.unmock("partner_quote")).toBe(true);
     await expect(webmcp).toReachTool("partner_quote");
     expect(await webmcp.call("partner_quote", { country: "CH", weightKg: 2 })).toMatchObject({ price: 15 });

@@ -74,13 +74,16 @@ export function requestFilter(ignore: SmokeOptions["ignoreRequests"]): ((request
 /**
  * Decide which tools a smoke run may execute. Without an explicit list or
  * `all: true`, only tools annotated as read-only are considered safe.
+ * Document-only tools (`hasNaturalLanguageProperties: false`) are skipped
+ * unless explicitly selected via `tools`.
  */
 export function selectSmokeTools(tools: ToolSnapshot[], options: SmokeOptions): { selected: ToolSnapshot[]; skipped: ToolSnapshot[] } {
+  const isAgentTool = (t: ToolSnapshot) => t.hasNaturalLanguageProperties !== false;
   let selected: ToolSnapshot[];
   if (typeof options.tools === "function") selected = tools.filter(options.tools);
   else if (Array.isArray(options.tools)) selected = tools.filter((t) => (options.tools as string[]).includes(t.name));
-  else if (options.all) selected = tools;
-  else selected = tools.filter(isReadOnlyTool);
+  else if (options.all) selected = tools.filter(isAgentTool);
+  else selected = tools.filter((t) => isAgentTool(t) && isReadOnlyTool(t));
   const chosen = new Set(selected);
   return { selected, skipped: tools.filter((t) => !chosen.has(t)) };
 }
@@ -252,11 +255,20 @@ export async function runSmoke(
       let ok = true;
       let result: unknown;
       let error: string | undefined;
+      let errorName: string | undefined;
+      let errorCause: unknown;
+      let hasErrorCause = false;
       try {
         result = await call(tool.name, generated.args);
       } catch (err) {
         ok = false;
-        error = String((err as Error)?.message ?? err);
+        const e = err && typeof err === "object" ? (err as { name?: unknown; message?: unknown; cause?: unknown }) : undefined;
+        error = String(e?.message ?? err);
+        if (typeof e?.name === "string" && e.name && e.name !== "Error") errorName = e.name;
+        if (e && "cause" in e && e.cause !== undefined) {
+          errorCause = e.cause;
+          hasErrorCause = true;
+        }
       }
       const durationMs = Date.now() - startedAt;
       const extra = await observed();
@@ -268,7 +280,7 @@ export async function runSmoke(
         annotations: tool.annotations ?? null,
         ...(tool.outputSchema != null ? { outputSchema: tool.outputSchema } : {}),
         ok,
-        ...(ok ? { result } : { error }),
+        ...(ok ? { result } : { error, ...(errorName ? { errorName } : {}), ...(hasErrorCause ? { errorCause } : {}) }),
         durationMs,
         ...extra,
       });
