@@ -25,6 +25,15 @@ function typeOf(prop: Record<string, unknown> | null | undefined): string {
   return Array.isArray(t) ? t.join(" \\| ") : typeof t === "string" ? t : "any";
 }
 
+function renderSchemaTable(header: string, props: Record<string, Record<string, unknown>>, required: Set<string>): string[] {
+  const rows = [`| ${header} | Type | Required | Description |`, "| --- | --- | --- | --- |"];
+  for (const name of Object.keys(props)) {
+    const p = props[name];
+    rows.push(`| \`${name}\` | ${typeOf(p)} | ${required.has(name) ? "yes" : "no"} | ${typeof p?.description === "string" ? cell(p.description) : ""} |`);
+  }
+  return rows;
+}
+
 export function renderToolDocs(contract: ToolContract, options: DocsOptions = {}): string {
   const lines: string[] = [];
   lines.push(`# ${options.title ?? "WebMCP tools"}`, "");
@@ -43,16 +52,21 @@ export function renderToolDocs(contract: ToolContract, options: DocsOptions = {}
     lines.push(`_${meta.join(", ")}._`, "");
     const props = schemaProperties(tool.inputSchema);
     const required = new Set(schemaRequired(tool.inputSchema));
-    const names = Object.keys(props);
-    if (names.length) {
-      lines.push("| Parameter | Type | Required | Description |", "| --- | --- | --- | --- |");
-      for (const name of names) {
-        const p = props[name];
-        lines.push(`| \`${name}\` | ${typeOf(p)} | ${required.has(name) ? "yes" : "no"} | ${typeof p?.description === "string" ? cell(p.description) : ""} |`);
-      }
-      lines.push("");
+    if (Object.keys(props).length) {
+      lines.push(...renderSchemaTable("Parameter", props, required), "");
     } else {
       lines.push("No parameters.", "");
+    }
+    if (tool.outputSchema && typeof tool.outputSchema === "object" && !Array.isArray(tool.outputSchema)) {
+      const outProps = schemaProperties(tool.outputSchema);
+      if (Object.keys(outProps).length) {
+        lines.push(...renderSchemaTable("Output field", outProps, new Set(schemaRequired(tool.outputSchema))), "");
+      } else if (tool.outputSchema.type !== undefined || Array.isArray(tool.outputSchema.enum)) {
+        const type = typeOf(tool.outputSchema).replace(/\\\|/g, "|");
+        const desc =
+          typeof tool.outputSchema.description === "string" && tool.outputSchema.description.trim() ? ` — ${cell(tool.outputSchema.description).trim()}` : "";
+        lines.push(`Returns: ${type}${desc}`, "");
+      }
     }
     const example = options.calls?.find((c) => c.name === tool.name && !c.error);
     if (example) {

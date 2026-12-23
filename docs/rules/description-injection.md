@@ -4,7 +4,7 @@
 
 **Tool rule** · `error` · on by default
 
-Tool text -- description, title, parameter descriptions, annotations -- must not contain instructions aimed at the agent, role markers, or hidden characters.
+Tool text -- description, title, input and output schemas, annotations -- must not contain instructions aimed at the agent, role markers, or hidden characters.
 
 A tool rule judges one tool from its own definition, so it runs everywhere: `lint()`, `lintTools()`, the CLI, the Playwright fixture, the audit crawler and the ESLint plugin.
 

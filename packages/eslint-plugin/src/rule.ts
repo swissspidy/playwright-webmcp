@@ -38,13 +38,18 @@ const NEEDS: Record<string, string[]> = {
   exposedTo: [...EXPOSED_TO_RULES],
 };
 
+type ToolField = "title" | "annotations" | "outputSchema";
+
 /**
  * Rules whose paths start at the tool (`/title`, `/annotations/...`) and not at its input schema.
  * A schema can have a `title` of its own, so the path alone does not say which is meant.
  */
 const TOOL_PATH_RULES = new Set(["tool-title-missing", "annotations-explicit", "no-unknown-annotations", "description-injection"]);
+/** Rules that also report findings under `/outputSchema/...` (kept separate so an inputSchema `/title` stays on inputSchema). */
+const OUTPUT_SCHEMA_PATH_RULES = new Set(["schema-shape", "schema-no-null-literals", "description-injection"]);
 
-function toolField(finding: Finding): "title" | "annotations" | undefined {
+function toolField(finding: Finding): ToolField | undefined {
+  if (OUTPUT_SCHEMA_PATH_RULES.has(finding.ruleId) && finding.path?.match(/^\/outputSchema(?:\/|$)/)) return "outputSchema";
   if (!TOOL_PATH_RULES.has(finding.ruleId)) return undefined;
   return finding.path?.match(/^\/(title|annotations)(?:\/|$)/)?.[1] as "title" | "annotations" | undefined;
 }

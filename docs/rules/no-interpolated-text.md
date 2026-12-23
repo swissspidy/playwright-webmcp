@@ -10,9 +10,9 @@ This rule has no counterpart in the `@swissspidy/webmcp-lint` engine: it reads t
 
 ## Options
 
-| Option   | Values                                                                    |
-| -------- | ------------------------------------------------------------------------- |
-| `fields` | any of `"name"`, `"title"`, `"description"`, `"parameters"`; default: all |
+| Option   | Values                                                                                |
+| -------- | ------------------------------------------------------------------------------------- |
+| `fields` | any of `"name"`, `"title"`, `"description"`, `"parameters"`, `"output"`; default: all |
 
 ## Configuring it
 
