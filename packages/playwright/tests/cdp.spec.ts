@@ -158,6 +158,36 @@ test("an aborted signal cancels the invocation through the browser, and a Cancel
   expect(calls).toMatchObject([{ name: "checkout", via: "fixture", canceled: true, error: "Canceled" }]);
 });
 
+test("invoke() handles a synchronous cancellation response when signal aborts before invokeTool settles", async () => {
+  const calls: Array<[RecordedCall, boolean]> = [];
+  const session = new FakeSession();
+  const controller = new AbortController();
+  session.send = async function (method: string, params?: Record<string, unknown>) {
+    this.sent.push({ method, params });
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "F1", url: "http://top/" }, childFrames: [] } };
+    if (method === "WebMCP.invokeTool") {
+      const invocationId = `inv-${this.nextInvocation++}`;
+      this.emit("WebMCP.toolInvoked", { toolName: params!.toolName, frameId: "F1", invocationId, input: JSON.stringify(params!.input) });
+      controller.abort();
+      return { invocationId };
+    }
+    if (method === "WebMCP.cancelInvocation") {
+      this.emit("WebMCP.toolResponded", { invocationId: params!.invocationId, status: "Canceled", errorText: "" });
+      return {};
+    }
+    return {};
+  };
+  const collector = new CdpCollector(session, { onCall: (c, meta) => calls.push([c, meta.ours]) });
+  await collector.enable();
+  session.emit("WebMCP.toolsAdded", { tools: [{ name: "checkout", description: "", frameId: "F1" }] });
+
+  const outcome = await collector.invoke("checkout", {}, undefined, 500, "fixture", controller.signal);
+  expect(outcome).toEqual({ ok: false, result: undefined, error: "Canceled", canceled: true });
+  expect(calls).toHaveLength(1);
+  expect(calls[0][1]).toBe(true);
+  expect(calls[0][0]).toMatchObject({ name: "checkout", via: "fixture", canceled: true, error: "Canceled" });
+});
+
 test("cancelPending() cancels every pending invocation of a tool, whoever started it, and waits for one", async () => {
   const session = new FakeSession();
   const collector = new CdpCollector(session);

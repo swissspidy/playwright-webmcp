@@ -86,6 +86,10 @@ export function fakeLanguageModelSource(plan: FakeLanguageModelPlan): string {
         this.pending = { calls: requested, response: turn.response };
         return requested.map((c) => ({ type: "tool-call", value: new LanguageModelToolCall(c) }));
       }
+      async promptStreaming(input, options) {
+        const result = await this.prompt(input, options);
+        return new ReadableStream({ start(c) { c.enqueue(result); c.close(); } });
+      }
       destroy() {}
     }
     globalThis.LanguageModelToolCall = LanguageModelToolCall;
@@ -98,6 +102,7 @@ export function fakeLanguageModelSource(plan: FakeLanguageModelPlan): string {
         if (plan.rejectTools && options.tools) throw new DOMException("Tools are not supported", "NotSupportedError");
         return new FakeSession(options);
       },
+      async params() { return { defaultTopK: 3, maxTopK: 8, defaultTemperature: 1, maxTemperature: 2 }; },
     };
   })();`;
 }

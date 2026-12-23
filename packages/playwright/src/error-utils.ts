@@ -36,18 +36,18 @@ export function serializeErrorCause(value: unknown, depth = 0, seen = new Set<ob
   if (value === undefined) return undefined;
   if (value && typeof value === "object") {
     if (seen.has(value)) return "[Circular]";
-    let isErrorLike = false;
+    let tag = "";
     try {
-      const tag = Object.prototype.toString.call(value);
-      const isError = (Error as { isError?: (v: unknown) => boolean }).isError;
-      isErrorLike =
-        tag === "[object Error]" ||
-        tag === "[object DOMException]" ||
-        tag === "[object ToolExecutionError]" ||
-        value instanceof Error ||
-        (typeof DOMException === "function" && value instanceof DOMException) ||
-        (typeof isError === "function" && isError(value));
+      tag = Object.prototype.toString.call(value);
     } catch {}
+    let isErrorLike = tag === "[object Error]" || tag === "[object DOMException]" || tag === "[object ToolExecutionError]";
+    if (!isErrorLike) {
+      try {
+        const isError = (Error as { isError?: (v: unknown) => boolean }).isError;
+        isErrorLike =
+          value instanceof Error || (typeof DOMException === "function" && value instanceof DOMException) || (typeof isError === "function" && isError(value));
+      } catch {}
+    }
     if (isErrorLike) {
       let name = "Error";
       let message: string | undefined;

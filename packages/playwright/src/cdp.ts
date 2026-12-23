@@ -279,18 +279,8 @@ export class CdpCollector {
       return done.outcome;
     }
 
-    // Cancel through the browser, as an agent would; the tool's own signal aborts and toolcancel fires.
-    let detach = () => {};
-    if (signal) {
-      const cancel = () => void this.cancelInvocation(invocationId);
-      if (signal.aborted) cancel();
-      else {
-        signal.addEventListener("abort", cancel, { once: true });
-        detach = () => signal.removeEventListener("abort", cancel);
-      }
-    }
-
     return new Promise((resolve, reject) => {
+      let detach = () => {};
       const ticket: Ticket = {
         via,
         resolve: (outcome) => {
@@ -315,6 +305,15 @@ export class CdpCollector {
         Math.max(0, deadline - Date.now()),
       );
       this.tickets.set(invocationId, ticket);
+      // Cancel through the browser, as an agent would; the tool's own signal aborts and toolcancel fires.
+      if (signal) {
+        const cancel = () => void this.cancelInvocation(invocationId);
+        if (signal.aborted) cancel();
+        else {
+          signal.addEventListener("abort", cancel, { once: true });
+          detach = () => signal.removeEventListener("abort", cancel);
+        }
+      }
     });
   }
 
