@@ -107,11 +107,23 @@ export const noInterpolatedText: ESLintRule.RuleModule = {
       });
     };
 
-    const checkSchemaDescriptions = (schemaObj: ESTree.ObjectExpression, seen: Set<ESTree.ObjectExpression>, kind: "parameter" | "output") => {
+    const checkSchemaDescriptions = (
+      schemaObj: ESTree.ObjectExpression,
+      seen: Set<ESTree.ObjectExpression>,
+      kind: "parameter" | "output",
+      subject?: string,
+    ) => {
       if (seen.has(schemaObj)) return;
       seen.add(schemaObj);
       const what = kind === "output" ? OUTPUT : PARAM;
       const noun = kind === "output" ? "output field" : "parameter";
+      if (subject !== undefined) {
+        const description = findProperty(schemaObj, "description");
+        if (description && description.value.type !== "AssignmentPattern") {
+          const found = interpolationOf(description.value as ESTree.Node, resolve);
+          if (found) report(found.node, found.shape, what, subject);
+        }
+      }
       const properties = findProperty(schemaObj, "properties");
       if (properties && properties.value.type !== "AssignmentPattern") {
         const bag = unwrap(resolve(properties.value as ESTree.Node));
@@ -120,21 +132,31 @@ export const noInterpolatedText: ESLintRule.RuleModule = {
             if (prop.type !== "Property") continue;
             const param = unwrap(resolve(prop.value as ESTree.Node));
             if (param.type !== "ObjectExpression") continue;
-            const description = findProperty(param, "description");
-            if (description && description.value.type !== "AssignmentPattern") {
-              const found = interpolationOf(description.value as ESTree.Node, resolve);
-              const key = propertyKey(prop);
-              const subject = key === undefined ? `The description of ${kind === "output" ? "an" : "a"} ${noun}` : `The description of ${noun} "${key}"`;
-              if (found) report(found.node, found.shape, what, subject);
-            }
-            checkSchemaDescriptions(param, seen, kind);
+            const key = propertyKey(prop);
+            const propSubject = key === undefined ? `The description of ${kind === "output" ? "an" : "a"} ${noun}` : `The description of ${noun} "${key}"`;
+            checkSchemaDescriptions(param, seen, kind, propSubject);
           }
         }
       }
       const items = findProperty(schemaObj, "items");
       if (items && items.value.type !== "AssignmentPattern") {
         const itemSchema = unwrap(resolve(items.value as ESTree.Node));
-        if (itemSchema.type === "ObjectExpression") checkSchemaDescriptions(itemSchema, seen, kind);
+        if (itemSchema.type === "ObjectExpression") {
+          const itemSubject = kind === "output" ? "The description of an output item" : "The description of a parameter item";
+          checkSchemaDescriptions(itemSchema, seen, kind, itemSubject);
+        }
+      }
+      for (const keyword of ["anyOf", "oneOf", "allOf"] as const) {
+        const branchProp = findProperty(schemaObj, keyword);
+        if (!branchProp || branchProp.value.type === "AssignmentPattern") continue;
+        const branches = unwrap(resolve(branchProp.value as ESTree.Node));
+        if (branches.type !== "ArrayExpression") continue;
+        const branchSubject = kind === "output" ? "The description of an output schema branch" : "The description of a parameter schema branch";
+        for (const el of branches.elements) {
+          if (!el || el.type === "SpreadElement") continue;
+          const branch = unwrap(resolve(el));
+          if (branch.type === "ObjectExpression") checkSchemaDescriptions(branch, seen, kind, branchSubject);
+        }
       }
     };
 
@@ -163,14 +185,7 @@ export const noInterpolatedText: ESLintRule.RuleModule = {
         const schema = findProperty(nl, "outputSchema");
         if (schema && schema.value.type !== "AssignmentPattern") {
           const inner = unwrap(resolve(schema.value as ESTree.Node));
-          if (inner.type === "ObjectExpression") {
-            const rootDesc = findProperty(inner, "description");
-            if (rootDesc && rootDesc.value.type !== "AssignmentPattern") {
-              const found = interpolationOf(rootDesc.value as ESTree.Node, resolve);
-              if (found) report(found.node, found.shape, OUTPUT, label("output schema description"));
-            }
-            checkSchemaDescriptions(inner, new Set(), "output");
-          }
+          if (inner.type === "ObjectExpression") checkSchemaDescriptions(inner, new Set(), "output", label("output schema description"));
         }
       }
     };

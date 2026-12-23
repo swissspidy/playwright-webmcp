@@ -48,14 +48,19 @@ const TOOL_PATH_RULES = new Set(["tool-title-missing", "annotations-explicit", "
 /** Rules that also report findings under `/outputSchema/...` (kept separate so an inputSchema `/title` stays on inputSchema). */
 const OUTPUT_SCHEMA_PATH_RULES = new Set(["schema-shape", "schema-no-null-literals", "description-injection"]);
 
-function toolField(finding: Finding): ToolField | undefined {
-  if (OUTPUT_SCHEMA_PATH_RULES.has(finding.ruleId) && finding.path?.match(/^\/outputSchema(?:\/|$)/)) return "outputSchema";
+function hasOutputSchemaKey(inputSchema: unknown): boolean {
+  if (!inputSchema || typeof inputSchema !== "object" || Array.isArray(inputSchema)) return false;
+  return Object.keys(inputSchema).some((key) => key === "outputSchema" || key.startsWith("outputSchema/"));
+}
+
+function toolField(finding: Finding, allowOutputSchema = true): ToolField | undefined {
+  if (allowOutputSchema && OUTPUT_SCHEMA_PATH_RULES.has(finding.ruleId) && finding.path?.match(/^\/outputSchema(?:\/|$)/)) return "outputSchema";
   if (!TOOL_PATH_RULES.has(finding.ruleId)) return undefined;
   return finding.path?.match(/^\/(title|annotations)(?:\/|$)/)?.[1] as "title" | "annotations" | undefined;
 }
 
-function fieldOf(finding: Finding): string | undefined {
-  const field = toolField(finding);
+function fieldOf(finding: Finding, allowOutputSchema = true): string | undefined {
+  const field = toolField(finding, allowOutputSchema);
   if (field) return field;
   if (finding.path) return "inputSchema";
   for (const [field, ids] of Object.entries(NEEDS)) if (ids.includes(finding.ruleId)) return field;
@@ -63,8 +68,8 @@ function fieldOf(finding: Finding): string | undefined {
 }
 
 /** True when the finding concerns something the extractor marked dynamic. */
-function aboutDynamic(finding: Finding, dynamic: Set<string>): boolean {
-  const field = fieldOf(finding);
+function aboutDynamic(finding: Finding, dynamic: Set<string>, allowOutputSchema = true): boolean {
+  const field = fieldOf(finding, allowOutputSchema);
   if (field && dynamic.has(field)) return true;
   // Dynamic paths are input schema paths; a tool-level path such as /title is not one of them.
   if (finding.path && field === "inputSchema") {
@@ -88,12 +93,12 @@ function optionSchema(rule: LintRule): ESLintRule.RuleMetaData["schema"] {
   return [{ type: "object", properties, additionalProperties: false }];
 }
 
-function locate(tool: ExtractedTool, finding: Finding, resolve: Resolver): ESTree.Node {
+function locate(tool: ExtractedTool, finding: Finding, resolve: Resolver, allowOutputSchema = true): ESTree.Node {
   if (EXPOSED_TO_RULES.has(finding.ruleId) && tool.exposedToNode) return tool.exposedToNode;
   const resolvedNl = naturalLanguageObject(tool.node, resolve);
   const nl = resolvedNl && resolvedNl !== DYNAMIC ? resolvedNl : tool.node;
-  // Findings on `title` and `annotations` carry the field as their path.
-  const field = toolField(finding);
+  // Findings on `title`, `annotations`, and `outputSchema` carry the field as their path.
+  const field = toolField(finding, allowOutputSchema);
   if (field) {
     // no-unknown-annotations only reports direct keys of `annotations`, so look up the
     // remainder as one key instead of splitting on `/` (which could follow a nested object).
@@ -230,17 +235,41 @@ export function createRule(rule: LintRule): ESLintRule.RuleModule {
         }
         return snapshot;
       };
-      const report = (definition: ExtractedTool["definition"], dynamic: Set<string>, locateFinding: (finding: Finding) => ESTree.Node) => {
-        if (dynamic.has("*")) return;
-        const findings = rule.check({ snapshot: snapshotFor(definition), options });
+      const emit = (
+        findings: Finding[],
+        dynamic: Set<string>,
+        locateFinding: (finding: Finding, allowOutputSchema: boolean) => ESTree.Node,
+        allowOutputSchema: boolean,
+      ) => {
         for (const finding of findings) {
-          if (aboutDynamic(finding, dynamic)) continue;
+          if (aboutDynamic(finding, dynamic, allowOutputSchema)) continue;
           context.report({
-            node: locateFinding(finding) as ESLintRule.Node,
+            node: locateFinding(finding, allowOutputSchema) as ESLintRule.Node,
             messageId: "finding",
             data: { message: finding.help ? `${finding.message} ${finding.help}` : finding.message },
           });
         }
+      };
+      const report = (
+        definition: ExtractedTool["definition"],
+        dynamic: Set<string>,
+        locateFinding: (finding: Finding, allowOutputSchema: boolean) => ESTree.Node,
+      ) => {
+        if (dynamic.has("*")) return;
+        // A top-level `outputSchema` key inside inputSchema emits `/outputSchema...` paths that
+        // collide with the tool's own outputSchema; check them separately so a dynamic or static
+        // outputSchema neither suppresses nor mis-locates the inputSchema finding.
+        if (OUTPUT_SCHEMA_PATH_RULES.has(rule.id) && hasOutputSchemaKey(definition.inputSchema)) {
+          const withoutOutput = Object.assign(Object.create(null), definition) as ExtractedTool["definition"];
+          delete withoutOutput.outputSchema;
+          emit(rule.check({ snapshot: snapshotFromTools([withoutOutput], { url: "about:blank" }), options }), dynamic, locateFinding, false);
+          if (definition.outputSchema != null && !dynamic.has("outputSchema")) {
+            const outputOnly = { name: definition.name, outputSchema: definition.outputSchema };
+            emit(rule.check({ snapshot: snapshotFromTools([outputOnly], { url: "about:blank" }), options }), dynamic, locateFinding, true);
+          }
+          return;
+        }
+        emit(rule.check({ snapshot: snapshotFor(definition), options }), dynamic, locateFinding, true);
       };
       return {
         ...discoverTools(
@@ -253,7 +282,7 @@ export function createRule(rule: LintRule): ESLintRule.RuleModule {
             if (!byExposedTo) cache.tools.set(node, (byExposedTo = new Map()));
             if (!byExposedTo.has(exposedTo.node)) byExposedTo.set(exposedTo.node, toolFromObject(node, exposedTo, resolve, derived));
             const tool = byExposedTo.get(exposedTo.node);
-            if (tool) report(tool.definition, tool.dynamic, (finding) => locate(tool, finding, resolve));
+            if (tool) report(tool.definition, tool.dynamic, (finding, allowOutputSchema) => locate(tool, finding, resolve, allowOutputSchema));
           },
           { repeats: true },
         ),

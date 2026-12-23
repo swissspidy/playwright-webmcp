@@ -158,6 +158,8 @@ test("docs render parameters and examples", () => {
           properties: {
             id: { type: "string", description: "Order identifier" },
             status: { enum: ["open", "paid"], description: "Current status" },
+            "a|b": { type: "string", description: "Pipe in name" },
+            "line1\nline2": { type: "number", description: "Newline in name" },
           },
         },
         source: "imperative",
@@ -176,6 +178,8 @@ test("docs render parameters and examples", () => {
   assert.match(withOutput, /\| Output field \| Type \| Required \| Description \|/);
   assert.match(withOutput, /\| `id` \| string \| yes \| Order identifier \|/);
   assert.match(withOutput, /\| `status` \| "open" \\\| "paid" \| no \| Current status \|/);
+  assert.match(withOutput, /\| `a\\\|b` \| string \| no \| Pipe in name \|/);
+  assert.match(withOutput, /\| `line1 line2` \| number \| no \| Newline in name \|/);
   assert.match(withOutput, /Returns: boolean — True when open\./);
 });
 
