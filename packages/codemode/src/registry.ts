@@ -15,7 +15,7 @@
  */
 
 import type { ToolSource } from "./source.js";
-import { sameUrl, settleSource, waitForToolFrom } from "./source-utils.js";
+import { forgetPending, racePendingInvoke, sameUrl, settleSource, waitForToolFrom } from "./source-utils.js";
 
 export interface CdpLikeSession {
   send(method: string, params?: Record<string, unknown>): Promise<any>;
@@ -248,7 +248,7 @@ export class ToolRegistry implements ToolSource {
     this.disposeController.abort();
     this.detachCdp();
     for (const [id, p] of [...this.pending]) {
-      this.forget(id);
+      forgetPending(this.pending, id);
       void this.session.send("WebMCP.cancelInvocation", { invocationId: id }).catch(() => {});
       p.resolve({ status: "canceled" });
     }
@@ -274,7 +274,10 @@ export class ToolRegistry implements ToolSource {
 
   /** The tool with this name, preferring the main frame's. */
   get(name: string): ToolInfo | undefined {
-    return this.tools.get(key(this.mainFrameId, name)) ?? this.list().find((t) => t.name === name);
+    const main = this.tools.get(key(this.mainFrameId, name));
+    if (main) return main;
+    for (const t of this.tools.values()) if (t.name === name) return t;
+    return undefined;
   }
 
   /** Called whenever the tool list or a frame changes. Returns an unsubscribe function. */
@@ -378,37 +381,13 @@ export class ToolRegistry implements ToolSource {
       const now = this.frames.get(tool.frameId);
       if ((trackedAtStart && !now) || (now && now.generation !== generation)) this.startGrace(invocationId);
     });
-    const onAbort = () => {
-      const entry = this.pending.get(invocationId);
-      if (!entry) return;
-      this.forget(invocationId);
-      void this.session.send("WebMCP.cancelInvocation", { invocationId }).catch(() => {});
-      entry.resolve({ status: "canceled" });
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => {
-          const entry = this.pending.get(invocationId);
-          this.forget(invocationId);
-          // The frame already navigated away and we were only waiting for a late answer.
-          if (entry?.graceTimer) {
-            entry.resolve({ status: "navigated", url: this.frames.get(entry.frameId)?.url ?? "" });
-            return;
-          }
-          void this.session.send("WebMCP.cancelInvocation", { invocationId }).catch(() => {});
-          reject(timeoutError());
-        },
-        Math.max(0, deadline - Date.now()),
-      );
+    return racePendingInvoke(this.pending, invocationId, result, {
+      navigatedUrl: (entry) => this.frames.get(entry.frameId)?.url ?? "",
+      cancel: () => void this.session.send("WebMCP.cancelInvocation", { invocationId }).catch(() => {}),
+      timeoutMs: deadline - Date.now(),
+      timeoutError,
+      signal,
     });
-    try {
-      return await Promise.race([result, timeout]);
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-    }
   }
 
   /** Navigate the main frame and wait for the load event and the tool list to settle. */
@@ -513,14 +492,8 @@ export class ToolRegistry implements ToolSource {
       while (this.early.size > 50) this.early.delete(this.early.keys().next().value!);
       return;
     }
-    this.forget(p.invocationId);
+    forgetPending(this.pending, p.invocationId);
     entry.resolve(this.outcome(p, entry.frameId, entry.generation, entry.trackedAtStart));
-  }
-
-  private forget(invocationId: string) {
-    const entry = this.pending.get(invocationId);
-    if (entry?.graceTimer) clearTimeout(entry.graceTimer);
-    this.pending.delete(invocationId);
   }
 
   private startGrace(invocationId: string) {
@@ -543,16 +516,18 @@ export class ToolRegistry implements ToolSource {
       this.mainNavigatedAt = Date.now();
     }
     // The old document is gone; so are its tools and its child frames.
-    for (const [k, t] of this.tools) if (t.frameId === frame.id) this.tools.delete(k);
-    for (const [id, f] of this.frames) if (f.parentId === frame.id) this.dropFrame(id);
-    for (const [id, p] of this.pending) if (p.frameId === frame.id) this.startGrace(id);
+    this.clearFrameContents(frame.id);
     this.changed();
   }
 
   private dropFrame(frameId: string) {
     const hadFrame = this.frames.delete(frameId);
     const wasLoading = this.loading.delete(frameId);
-    let touched = hadFrame || wasLoading;
+    if (this.clearFrameContents(frameId) || hadFrame || wasLoading) this.changed();
+  }
+
+  private clearFrameContents(frameId: string): boolean {
+    let touched = false;
     for (const [k, t] of this.tools) {
       if (t.frameId === frameId) {
         this.tools.delete(k);
@@ -566,7 +541,7 @@ export class ToolRegistry implements ToolSource {
         touched = true;
       }
     }
-    if (touched) this.changed();
+    return touched;
   }
 
   private changed() {

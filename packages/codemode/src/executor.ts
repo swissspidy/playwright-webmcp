@@ -8,7 +8,7 @@
  * rather than imported because that package's types pull in
  * `cloudflare:workers`, `ai` and `zod`.
  */
-import { IDENT, lookupProviderFn } from "./common.js";
+import { invokeProvider, validateProviderNames } from "./common.js";
 import { runInSandbox, type SandboxOptions, type SandboxResult } from "./sandbox.js";
 
 export interface ExecuteResult {
@@ -72,10 +72,8 @@ function providerPrelude(providers: ResolvedProvider[]): string {
       has: () => true,
     });`,
   ];
-  for (const p of providers) {
-    if (!IDENT.test(p.name)) throw new TypeError(`Provider name "${p.name}" is not a valid identifier`);
-    parts.push(`globalThis.${p.name} = __ns(${JSON.stringify(p.name)});`);
-  }
+  validateProviderNames(providers);
+  for (const p of providers) parts.push(`globalThis.${p.name} = __ns(${JSON.stringify(p.name)});`);
   // Provider preludes run last, each in its own scope, and may add real functions to their namespace.
   for (const p of providers) if (p.prelude) parts.push(`{\n${p.prelude}\n}`);
   return `(() => {\n${parts.join("\n")}\ndelete globalThis.__rpc;\n})();`;
@@ -102,10 +100,7 @@ export class QuickJSExecutor implements DetailedExecutor {
       code,
       async (op, payload) => {
         if (op !== "provider") throw new TypeError(`Unknown operation ${op}`);
-        const provider = byName.get(payload?.provider);
-        const fn = lookupProviderFn(provider?.fns, payload?.name);
-        if (typeof fn !== "function") throw new Error(`Tool "${payload?.name}" not found`);
-        return fn(...(Array.isArray(payload.args) ? payload.args : []));
+        return invokeProvider(byName, payload?.provider, payload?.name, payload?.args);
       },
       providerPrelude(providers),
       this.options,

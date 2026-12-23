@@ -106,6 +106,9 @@ export async function chromeDebuggerSession(tabId: number, options: ChromeDebugg
       if (!set) handlers.set(event, (set = new Set()));
       set.add(handler);
     },
+    off(event, handler) {
+      handlers.get(event)?.delete(handler);
+    },
     async detach() {
       if (detachedReason !== undefined) return;
       stop("detached");

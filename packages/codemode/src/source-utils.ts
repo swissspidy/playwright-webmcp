@@ -2,7 +2,7 @@
  * Shared helpers for `ToolSource` implementations (`ToolRegistry` and `ChromeTabSource`),
  * keeping URL comparison, tool signature comparison, `waitForTool`, and `settle` in one place.
  */
-import type { ToolInfo } from "./registry.js";
+import type { InvokeOutcome, ToolInfo } from "./registry.js";
 
 /** Whether two URLs name the same page/history entry, after URL normalization. */
 export function sameUrl(a: string, b: string): boolean {
@@ -85,5 +85,58 @@ export async function settleSource(source: SettleTarget, quietMs: number, timeou
       const timer = setTimeout(done, Math.max(1, waitMs));
       const off = source.onChange(done);
     });
+  }
+}
+
+export interface PendingInvoke {
+  graceTimer?: ReturnType<typeof setTimeout>;
+  resolve: (outcome: InvokeOutcome) => void;
+}
+
+export function forgetPending<E extends PendingInvoke>(pending: Map<string, E>, id: string): void {
+  const entry = pending.get(id);
+  if (entry?.graceTimer) clearTimeout(entry.graceTimer);
+  pending.delete(id);
+}
+
+/**
+ * Race a pending tool invocation against abort and timeout, resolving as `navigated` if a
+ * frame-navigation grace timer was already running when the timeout fired.
+ */
+export async function racePendingInvoke<E extends PendingInvoke>(
+  pending: Map<string, E>,
+  id: string,
+  result: Promise<InvokeOutcome>,
+  opts: { navigatedUrl: (entry: E) => string; cancel: () => void; timeoutMs: number; timeoutError: () => Error; signal?: AbortSignal },
+): Promise<InvokeOutcome> {
+  const onAbort = () => {
+    const entry = pending.get(id);
+    if (!entry) return;
+    forgetPending(pending, id);
+    opts.cancel();
+    entry.resolve({ status: "canceled" });
+  };
+  opts.signal?.addEventListener("abort", onAbort, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => {
+        const entry = pending.get(id);
+        forgetPending(pending, id);
+        if (entry?.graceTimer) {
+          entry.resolve({ status: "navigated", url: opts.navigatedUrl(entry) });
+          return;
+        }
+        opts.cancel();
+        reject(opts.timeoutError());
+      },
+      Math.max(0, opts.timeoutMs),
+    );
+  });
+  try {
+    return await Promise.race([result, timeout]);
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener("abort", onAbort);
   }
 }

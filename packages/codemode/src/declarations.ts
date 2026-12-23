@@ -3,9 +3,9 @@
  * page has registered right now. The model reads these, not a compiler, so
  * the goal is a faithful, compact description rather than perfect typing.
  */
+import { IDENT } from "./common.js";
 import type { ToolInfo } from "./registry.js";
-
-const IDENT = /^[A-Za-z_$][\w$]*$/;
+import { toolSignature } from "./source-utils.js";
 
 type Schema = Record<string, any>;
 
@@ -102,7 +102,7 @@ export function toolDefinitions(tools: ToolInfo[]): Map<string, string> {
   const defs = new Map<string, string>();
   for (const t of tools) {
     if (defs.has(t.name)) continue;
-    defs.set(t.name, JSON.stringify([t.description, t.inputSchema ?? null, t.outputSchema ?? null, t.annotations ?? null]));
+    defs.set(t.name, toolSignature(t));
   }
   return defs;
 }
