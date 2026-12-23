@@ -51,6 +51,11 @@ export const HINT_FIELD_BY_KEY: ReadonlyMap<string, keyof ToolHints> = new Map<s
 /** All annotation keys defined by WebMCP or reported by the CDP `WebMCP` domain. */
 export const KNOWN_ANNOTATION_KEYS: ReadonlySet<string> = new Set(HINT_FIELD_BY_KEY.keys());
 
+/**
+ * Read own boolean annotation hints under either spec or CDP spelling (spec
+ * spellings take precedence). Inherited properties are ignored to match
+ * plain-JSON snapshots and guard against `Object.prototype` pollution.
+ */
 export function toolHints(annotations: Record<string, unknown> | null | undefined): ToolHints {
   const out: ToolHints = {};
   if (!annotations || typeof annotations !== "object") return out;

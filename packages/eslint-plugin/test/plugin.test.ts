@@ -1294,6 +1294,8 @@ test("no-unknown-annotations points at each unknown annotation value and support
       good,
       `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: { readOnlyHint: false, consequentialHint: true, untrustedContentHint: false, debugging: false } });`,
       `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: dynamicAnnotations });`,
+      // A computed sibling marks the whole annotations object dynamic in the extractor.
+      `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: { destructiveHint: true, readOnlyHint: isReadOnly } });`,
       `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: { destructiveHint: undefined } });`,
       {
         code: `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: { experimentalHint: true } });`,
@@ -1342,14 +1344,28 @@ test("no-unknown-annotations points at each unknown annotation value and support
           { messageId: "finding", line: 9, column: 22 },
         ],
       },
-      // A key containing "/" falls back to the annotations object literal.
+      // A key containing "/" resolves to its own value, not a nested property of an allowed sibling.
       {
         code: `mc.registerTool({
   name: "list_posts",
   description: "List all published posts in the blog.",
-  annotations: { "vendor/hint": true },
+  annotations: { "vendor/hint": true, vendor: { hint: false } },
 });`,
-        errors: [{ messageId: "finding", line: 4, column: 16 }],
+        options: [{ allow: ["vendor"] }],
+        errors: [{ messageId: "finding", line: 4, column: 33 }],
+      },
+      // Same when annotations are held in a const binding, and for an empty-string key.
+      {
+        code: `const annotations = { "vendor/hint": true, "": false };
+mc.registerTool({
+  name: "list_posts",
+  description: "List all published posts in the blog.",
+  annotations,
+});`,
+        errors: [
+          { messageId: "finding", line: 1, column: 38 },
+          { messageId: "finding", line: 1, column: 48 },
+        ],
       },
     ],
   });
