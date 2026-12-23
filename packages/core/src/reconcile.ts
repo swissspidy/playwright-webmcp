@@ -1,6 +1,5 @@
 import type { EvalFunctionCall, ExpectedCallNode } from "./evals-types.js";
-import { matchesArgument } from "./matcher.js";
-import { evaluateTrajectory, describeTrajectoryRow } from "./trajectory.js";
+import { describeExpectedCall, describeTrajectoryRow, evaluateTrajectory, functionCallOutcome } from "./trajectory.js";
 
 export interface ActualCall {
   name: string;
@@ -35,17 +34,6 @@ function isFunctionCall(node: ExpectedCallNode): node is EvalFunctionCall {
   return typeof (node as EvalFunctionCall).functionName === "string";
 }
 
-function callMatches(expected: EvalFunctionCall, actual: ActualCall): boolean {
-  if (expected.functionName !== actual.name) return false;
-  if (expected.arguments !== undefined && expected.arguments !== null) {
-    if (!matchesArgument(expected.arguments, actual.args)) return false;
-  }
-  if (expected.result !== undefined) {
-    if (!matchesArgument(expected.result, actual.result)) return false;
-  }
-  return true;
-}
-
 /** Unordered groups up to this size have every ordering tried (720 at most); larger ones are matched greedily. */
 const MAX_PERMUTED_GROUP = 6;
 
@@ -54,10 +42,6 @@ function* permutations<T>(items: T[]): Generator<T[]> {
   for (let i = 0; i < items.length; i++) {
     for (const rest of permutations([...items.slice(0, i), ...items.slice(i + 1)])) yield [items[i], ...rest];
   }
-}
-
-function describe(node: EvalFunctionCall): string {
-  return node.arguments ? `${node.functionName}(${JSON.stringify(node.arguments)})` : `${node.functionName}(…)`;
 }
 
 /**
@@ -179,21 +163,28 @@ export function reconcileCalls(expected: ExpectedCallNode[] | null | undefined, 
     while (remaining.length) {
       let progressed = false;
       for (let i = 0; i < remaining.length; i++) {
-        const next = matchNode(remaining[i], from, /* probe */ true);
+        const snapshot = new Set(consumed);
+        trying++;
+        let next: number;
+        try {
+          next = matchNode(remaining[i], from);
+        } finally {
+          trying--;
+        }
         if (next !== -1) {
-          const committed = matchNode(remaining[i], from);
-          maxCursor = Math.max(maxCursor, committed);
+          maxCursor = Math.max(maxCursor, next);
           remaining.splice(i, 1);
           progressed = true;
           break;
         }
+        restore(snapshot);
       }
       if (!progressed) {
         // Anything left that is not optional is a failure.
         const hard = remaining.filter((n) => !(isFunctionCall(n) && n.optional));
         if (hard.length) {
           for (const n of trying ? [] : hard) {
-            if (isFunctionCall(n)) problems.push(`missing call ${describe(n)}`);
+            if (isFunctionCall(n)) problems.push(`missing call ${describeExpectedCall(n)}`);
             else problems.push(`unsatisfied ${"ordered" in n ? "ordered" : "unordered"} group`);
           }
           return -1;
@@ -204,43 +195,20 @@ export function reconcileCalls(expected: ExpectedCallNode[] | null | undefined, 
     return maxCursor;
   }
 
-  function matchNode(node: ExpectedCallNode, from: number, probe = false): number {
+  function matchNode(node: ExpectedCallNode, from: number): number {
     if (isFunctionCall(node)) {
       for (let i = from; i < actual.length; i++) {
         if (consumed.has(i)) continue;
-        if (callMatches(node, actual[i])) {
-          if (!probe) consumed.add(i);
+        if (functionCallOutcome(node, actual[i]) === "pass") {
+          consumed.add(i);
           return i + 1;
         }
       }
       if (node.optional) return from;
-      if (!probe && !trying) problems.push(`missing call ${describe(node)}`);
+      if (!trying) problems.push(`missing call ${describeExpectedCall(node)}`);
       return -1;
     }
-    if ("ordered" in node) {
-      if (probe) {
-        const snapshot = new Set(consumed);
-        trying++;
-        try {
-          return matchOrdered(node.ordered, from);
-        } finally {
-          trying--;
-          restore(snapshot);
-        }
-      }
-      return matchOrdered(node.ordered, from);
-    }
-    if (probe) {
-      const snapshot = new Set(consumed);
-      trying++;
-      try {
-        return matchUnordered(node.unordered, from);
-      } finally {
-        trying--;
-        restore(snapshot);
-      }
-    }
-    return matchUnordered(node.unordered, from);
+    return "ordered" in node ? matchOrdered(node.ordered, from) : matchUnordered(node.unordered, from);
   }
 
   const end = matchOrdered(expected ?? [], 0);

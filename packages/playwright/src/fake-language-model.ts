@@ -53,7 +53,6 @@ export function fakeLanguageModelSource(plan: FakeLanguageModelPlan): string {
         this.toolCalls = Array.isArray(options && options.expectedOutputs) && options.expectedOutputs.some((e) => e && e.type === "tool-call");
         this.inputUsage = 0;
         this.inputQuota = plan.inputQuota ?? 6144;
-        this.history = (options && options.initialPrompts) ? [...options.initialPrompts] : [];
         this.pending = null;
       }
       async prompt(input, options) {
@@ -67,7 +66,6 @@ export function fakeLanguageModelSource(plan: FakeLanguageModelPlan): string {
             if (item.type === "tool-response") responses.push(item.value);
             else if (item.type === "text") text += String(item.value);
           }
-          this.history.push(message);
         }
         this.inputUsage += Math.ceil(JSON.stringify(messages).length / 4);
         if (responses.length) {
@@ -76,25 +74,17 @@ export function fakeLanguageModelSource(plan: FakeLanguageModelPlan): string {
           if (!turn) return "";
           const byId = new Map(responses.map((r) => [r.callID, r]));
           const results = turn.calls.map((c) => resultText(byId.get(c.callID)));
-          const response = (turn.response ?? "").replace(/\\{\\{result:(\\d+)\\}\\}/g, (_, i) => results[Number(i)] ?? "");
-          this.history.push({ role: "assistant", content: response });
-          return response;
+          return (turn.response ?? "").replace(/\\{\\{result:(\\d+)\\}\\}/g, (_, i) => results[Number(i)] ?? "");
         }
         let turn = plan.turns.find((t, i) => i >= this.cursor && t.match && new RegExp(t.match).test(text));
         if (!turn) turn = plan.turns.slice(this.cursor).find((t) => !t.match);
         if (!turn) return "";
         this.cursor = plan.turns.indexOf(turn) + 1;
         const calls = (turn.calls || []).filter((call) => this.tools.some((t) => t.name === call.name));
-        if (!calls.length || !this.toolCalls) {
-          const response = turn.response ?? "";
-          this.history.push({ role: "assistant", content: response });
-          return response;
-        }
+        if (!calls.length || !this.toolCalls) return turn.response ?? "";
         const requested = calls.map((call) => ({ callID: "call-" + (++callSeq), name: call.name, arguments: call.args || {} }));
         this.pending = { calls: requested, response: turn.response };
-        const content = requested.map((c) => ({ type: "tool-call", value: new LanguageModelToolCall(c) }));
-        this.history.push({ role: "assistant", content });
-        return content;
+        return requested.map((c) => ({ type: "tool-call", value: new LanguageModelToolCall(c) }));
       }
       async promptStreaming(input, options) {
         const result = await this.prompt(input, options);

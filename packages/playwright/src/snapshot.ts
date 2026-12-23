@@ -1,11 +1,9 @@
 import type { Frame, Page } from "@playwright/test";
 import { collectFrame, type FrameCollectResult, type PageSnapshot, type ToolSnapshot } from "@swissspidy/webmcp-lint";
 import type { CdpCollector, CdpTool } from "./cdp.js";
-import { normalizeCdpAnnotations, safeOrigin } from "./protocol.js";
+import { createDebug, normalizeCdpAnnotations, safeOrigin, sleep } from "./protocol.js";
 
-const debug = process.env.WEBMCP_DEBUG
-  ? (...args: unknown[]) => console.error(`[webmcp fixture ${new Date().toISOString().slice(11, 23)}]`, ...args)
-  : () => {};
+const debug = createDebug("fixture");
 
 export async function collectInFrame(frame: Frame, getToolsTimeoutMs = 3000): Promise<FrameCollectResult | null> {
   try {
@@ -88,7 +86,7 @@ export async function collectSnapshot(page: Page, cdp: CdpCollector | undefined)
         });
       if (!lagging.length) break;
       retried = true;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await sleep(50);
       const refreshed = await Promise.all(lagging.map((i) => collectInFrame(frames[i], getToolsTimeoutMs)));
       for (let j = 0; j < lagging.length; j++) results[lagging[j]] = refreshed[j];
     }

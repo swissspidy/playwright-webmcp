@@ -347,7 +347,7 @@ await promptApi.useFake({
 await page.goto("/");
 ```
 
-The fake speaks the same tool-call protocol as Chromium: it asks for the listed calls as `tool-call` items, waits for the `tool-response` items, and only then answers. It honours `tools`, `initialPrompts`, `inputQuota`, and can simulate a build without tool use via `rejectTools: true`. It exists to test your own Prompt API wiring; a scripted model proves nothing about an eval case, so keep it out of eval suites. For deterministic agent-shaped tests without a model, a scripted function agent does the same job in Node.
+The fake speaks the same tool-call protocol as Chromium: it asks for the listed calls as `tool-call` items, waits for the `tool-response` items, and only then answers. It honours `tools`, `inputQuota`, and can simulate a build without tool use via `rejectTools: true`. It exists to test your own Prompt API wiring; a scripted model proves nothing about an eval case, so keep it out of eval suites. For deterministic agent-shaped tests without a model, a scripted function agent does the same job in Node.
 
 ## Cross-origin exposure
 

@@ -10,6 +10,7 @@ import {
   reconcileCalls,
   type EvalCase,
   type ExpectedCallNode,
+  type Finding,
   type LintOptions,
   type RecordedCall,
   type ReconcileOptions,
@@ -20,6 +21,7 @@ import {
 } from "@swissspidy/webmcp-lint";
 import { WebMCP } from "./fixture.js";
 import { evaluateAgent, isEvalAgent, type EvalAgent, type EvalRunOptions } from "./agent.js";
+import { normalizeCdpAnnotations, sleep } from "./protocol.js";
 import type { SmokeOptions } from "./smoke.js";
 
 export interface ToolExpectation {
@@ -67,16 +69,12 @@ function isNativeWebMCP(value: unknown): value is NativeWebMCP {
 
 /** A native tool in the shape the rules read: Playwright renames the hints, the rules expect the page's spelling. */
 function fromNative(tool: NativeTool): ToolDefinitionLike {
-  const a = tool.annotations;
-  const annotations: Record<string, unknown> = {};
-  if (a?.readOnly !== undefined) annotations.readOnlyHint = a.readOnly;
-  if (a?.untrustedContent !== undefined) annotations.untrustedContentHint = a.untrustedContent;
-  if (a?.consequential !== undefined) annotations.consequentialHint = a.consequential;
+  const annotations = normalizeCdpAnnotations(tool.annotations, false);
   return {
     name: tool.name,
     description: tool.description,
     inputSchema: (tool.inputSchema ?? null) as ToolDefinitionLike["inputSchema"],
-    ...(Object.keys(annotations).length ? { annotations } : {}),
+    ...(annotations ? { annotations } : {}),
   };
 }
 
@@ -132,8 +130,27 @@ async function until<T extends { pass: boolean }>(ctx: MatcherContext, check: ()
   for (;;) {
     const result = await check();
     if ((ctx.isNot ? !result.pass : result.pass) || Date.now() >= deadline) return result;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await sleep(100);
   }
+}
+
+function checkFindings(
+  name: string,
+  result: { findings: Finding[]; counts: Record<Severity, number>; rulesRun?: string[] },
+  failOn: Severity,
+  passLabel: string,
+  failPrefix: string,
+) {
+  const failing = findingsAtOrAbove(result.findings, failOn);
+  const pass = failing.length === 0;
+  return {
+    pass,
+    name,
+    message: () =>
+      pass
+        ? `Expected ${passLabel} at severity ${failOn} or above, but there were none.`
+        : `${failPrefix} found ${failing.length} finding(s) at severity ${failOn} or above:\n${formatFindings({ findings: failing, counts: result.counts, rulesRun: result.rulesRun ?? [] })}`,
+  };
 }
 
 interface ToolLike {
@@ -206,16 +223,7 @@ export const expect = baseExpect.extend({
     const result = isNativeWebMCP(received)
       ? lintTools((await nativeTools(received, Date.now() + ((this as MatcherContext).timeout ?? 5000))).map(fromNative), lintOptions)
       : await resolve(received, "toPassLint").lint(lintOptions);
-    const failing = findingsAtOrAbove(result.findings, failOn);
-    const pass = failing.length === 0;
-    return {
-      pass,
-      name: "toPassLint",
-      message: () =>
-        pass
-          ? `Expected lint findings at severity ${failOn} or above, but there were none.`
-          : `WebMCP lint found ${failing.length} finding(s) at severity ${failOn} or above:\n${formatFindings({ ...result, findings: failing })}`,
-    };
+    return checkFindings("toPassLint", result, failOn, "lint findings", "WebMCP lint");
   },
 
   toHaveCalledTool(received: unknown, name: string, args?: unknown) {
@@ -239,18 +247,8 @@ export const expect = baseExpect.extend({
 
   async toPassSmoke(received: unknown, options: SmokeExpectation = {}) {
     const { failOn = "error", ...smokeOptions } = options;
-    const webmcp = resolve(received, "toPassSmoke");
-    const report = await webmcp.smoke(smokeOptions);
-    const failing = findingsAtOrAbove(report.findings, failOn);
-    const pass = failing.length === 0;
-    return {
-      pass,
-      name: "toPassSmoke",
-      message: () =>
-        pass
-          ? `Expected smoke findings at severity ${failOn} or above, but there were none (${report.runs.length} run(s)).`
-          : `Smoke run (${report.runs.length} call(s)) found ${failing.length} finding(s) at severity ${failOn} or above:\n${formatFindings({ findings: failing, counts: report.counts, rulesRun: [] })}`,
-    };
+    const report = await resolve(received, "toPassSmoke").smoke(smokeOptions);
+    return checkFindings("toPassSmoke", report, failOn, `smoke findings (${report.runs.length} run(s))`, `Smoke run (${report.runs.length} call(s))`);
   },
 
   async toMatchToolContract(received: unknown, name?: string) {

@@ -191,11 +191,14 @@ export function evaluateTrajectory(expected: ExpectedCallNode[] | null | undefin
   return [...rows, ...executions.slice(consumed).map((actual): TrajectoryRow => ({ expected: null, actual, outcome: "fail" }))];
 }
 
+export function describeExpectedCall(e: EvalFunctionCall): string {
+  return e.arguments ? `${e.functionName}(${JSON.stringify(e.arguments)})` : `${e.functionName}(…)`;
+}
+
 export function describeTrajectoryRow(row: TrajectoryRow): string {
   const call = (c: ActualCall) => `${c.name}(${JSON.stringify(c.args)})`;
-  const want = (e: EvalFunctionCall) => (e.arguments ? `${e.functionName}(${JSON.stringify(e.arguments)})` : `${e.functionName}(…)`);
-  if (row.expected && !row.actual) return `missing call ${want(row.expected)}`;
+  if (row.expected && !row.actual) return `missing call ${describeExpectedCall(row.expected)}`;
   if (!row.expected && row.actual) return `unexpected call ${call(row.actual)}`;
-  if (row.expected && row.actual) return `${call(row.actual)} does not satisfy ${want(row.expected)}`;
+  if (row.expected && row.actual) return `${call(row.actual)} does not satisfy ${describeExpectedCall(row.expected)}`;
   return "no calls expected or made";
 }

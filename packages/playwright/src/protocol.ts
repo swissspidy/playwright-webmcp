@@ -67,3 +67,11 @@ export function safeOrigin(url: string): string {
     return "null";
   }
 }
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function createDebug(scope: string): (...args: unknown[]) => void {
+  return process.env.WEBMCP_DEBUG ? (...args: unknown[]) => console.error(`[webmcp ${scope} ${new Date().toISOString().slice(11, 23)}]`, ...args) : () => {};
+}

@@ -14,10 +14,13 @@
  * so it must stay self contained: no imports, no closures over module scope.
  */
 import { ATTACHMENTS, type EvalCase } from "@swissspidy/webmcp-lint";
-import { evaluateAgent, type AgentRunner, type AgentRunResult, type EvalRunOptions, type EvalRunResult } from "./agent.js";
+import { evaluateAgent, type AgentCall, type AgentRunner, type AgentRunResult, type EvalRunOptions, type EvalRunResult } from "./agent.js";
 import { fakeLanguageModelSource, type FakeLanguageModelPlan } from "./fake-language-model.js";
 import type { WebMCP } from "./fixture.js";
 import { inPage, type PageApi, type PageTool } from "./page-api.js";
+import { createDebug } from "./protocol.js";
+
+const debug = createDebug("promptApi");
 
 export interface PromptApiRunOptions {
   /** User turns, sent in order within one session. */
@@ -48,14 +51,7 @@ export interface PromptApiRunOptions {
   maxToolRounds?: number;
 }
 
-export interface PromptApiCall {
-  name: string;
-  args: Record<string, unknown>;
-  result?: unknown;
-  error?: string;
-  startedAt: number;
-  durationMs: number;
-}
+export type PromptApiCall = AgentCall;
 
 export interface PromptApiRunResult extends AgentRunResult {
   /** Value returned by LanguageModel.availability(), when the API exists. */
@@ -318,8 +314,7 @@ export class PromptApiHarness implements AgentRunner {
     const opts = normalizeRunOptions({ expectedTools: known, ...given });
     const result = await inPage(this.webmcp.page, runPromptApiInPage, opts);
     const missing = known.filter((name) => !result.toolsOffered.includes(name));
-    if (missing.length && process.env.WEBMCP_DEBUG)
-      console.error(`[webmcp promptApi] page's getTools() did not list ${missing.join(", ")} within ${opts.waitForToolsMs} ms`);
+    if (missing.length) debug(`page's getTools() did not list ${missing.join(", ")} within ${opts.waitForToolsMs} ms`);
     for (const c of result.calls) this.webmcp.record({ ...c, via: "agent" });
     await this.webmcp.attach(ATTACHMENTS.promptApi, { url: this.webmcp.page.url(), prompts: opts.prompts, ...result });
     return result;

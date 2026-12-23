@@ -327,6 +327,15 @@ test.describe("direct tool.execute() and ToolExecutionError", () => {
             iframe.remove();
             throw crossTee;
           }
+          if (args.kind === "throwing_tag") {
+            const badTag = new TypeError("bad field");
+            Object.defineProperty(badTag, Symbol.toStringTag, {
+              get() {
+                throw new Error("no tag");
+              },
+            });
+            throw badTag;
+          }
           throw { code: "OUT_OF_STOCK", remaining: 0 };
         },
       });
@@ -431,6 +440,9 @@ test.describe("direct tool.execute() and ToolExecutionError", () => {
 
     const crossErr = (await webmcp.call("fail_with", { kind: "cross_realm" }).catch((e) => e)) as Error;
     expect(crossErr.cause).toEqual({ name: "ToolExecutionError", message: "cross-realm tee" });
+
+    const throwingTagErr = (await webmcp.call("fail_with", { kind: "throwing_tag" }).catch((e) => e)) as Error;
+    expect(throwingTagErr.cause).toEqual({ name: "TypeError", message: "bad field" });
 
     // Platform AbortError IS treated as a cancel.
     await expect(webmcp.call("platform_abort")).rejects.toBeInstanceOf(ToolCanceledError);

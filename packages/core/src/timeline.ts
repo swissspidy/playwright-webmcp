@@ -2,6 +2,7 @@
  * Registration timeline: when tools become available relative to navigation,
  * and whether they flap.
  */
+import { countBySeverity } from "./rules/helpers.js";
 import type { Finding, RegistrationEvent, Severity, ToolEvent } from "./types.js";
 
 export interface TimelineMarks {
@@ -87,7 +88,5 @@ export function judgeTimeline(events: RegistrationEvent[], marks: TimelineMarks 
       });
   }
 
-  const counts: Record<Severity, number> = { error: 0, warning: 0, info: 0 };
-  for (const f of findings) counts[f.severity]++;
-  return { events: sorted, timeToFirstTool, afterLoad, findings, counts };
+  return { events: sorted, timeToFirstTool, afterLoad, findings, counts: countBySeverity(findings) };
 }
