@@ -256,18 +256,28 @@ export function installPageApi(): void {
       }
       const toolExecute = (
         tool as unknown as {
-          execute?: ((input?: Record<string, unknown>, opts?: { signal?: AbortSignal }) => Promise<unknown>) & { __webmcpProtoWrapped?: boolean };
+          execute?: ((input?: Record<string, unknown>, opts?: { signal?: AbortSignal }) => Promise<unknown>) & {
+            __webmcpProtoWrapped?: boolean;
+            __webmcpWrapped?: boolean;
+          };
         }
       ).execute;
       if (typeof toolExecute === "function") {
         directToolExecute = true;
-        if (toolExecute.__webmcpProtoWrapped) {
-          const raw: unknown = await toolExecute.call(tool, args, { __playwrightWebmcp: true, ...(signal ? { signal } : {}) } as never);
+        const callOpts = signal ? { signal } : {};
+        (window as unknown as { __webmcpMarkFixtureOptions?: (opts: object) => void }).__webmcpMarkFixtureOptions?.(callOpts);
+        const handledByOptions = Boolean(
+          toolExecute.__webmcpProtoWrapped ||
+          toolExecute.__webmcpWrapped ||
+          (tool as unknown as { __webmcpRecorderInstalled?: boolean }).__webmcpRecorderInstalled,
+        );
+        if (handledByOptions) {
+          const raw: unknown = await toolExecute.call(tool, args, callOpts);
           return { ok: true, result: raw === undefined ? undefined : toJson(raw) };
         }
         const release = (window as unknown as { __webmcpSuppressOnce?: (toolName: string) => () => void }).__webmcpSuppressOnce?.(name);
         try {
-          const raw: unknown = await toolExecute.call(tool, args, signal ? { signal } : {});
+          const raw: unknown = await toolExecute.call(tool, args, callOpts);
           return { ok: true, result: raw === undefined ? undefined : toJson(raw) };
         } finally {
           release?.();

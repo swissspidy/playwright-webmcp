@@ -186,7 +186,7 @@ export function watchPage(page: Page): SmokeWatch {
   };
 }
 
-function safeString(value: unknown): string {
+export function safeString(value: unknown): string {
   try {
     return String(value);
   } catch {
@@ -206,7 +206,7 @@ function toJsonSafe(value: unknown): unknown {
   }
 }
 
-function serializeErrorCause(value: unknown, depth = 0, seen = new Set<object>()): unknown {
+export function serializeErrorCause(value: unknown, depth = 0, seen = new Set<object>()): unknown {
   if (value === undefined) return undefined;
   if (value && typeof value === "object") {
     if (seen.has(value)) return "[Circular]";
@@ -306,6 +306,13 @@ function extractSmokeError(err: unknown): { error: string; errorName?: string; e
   };
 }
 
+export type SmokeRunReport = SmokeReport & {
+  skipped: string[];
+  noInputs?: string[];
+  excludedByTools?: string[];
+  documentOnly?: string[];
+};
+
 /**
  * Runs generated inputs against the selected tools. Pass a `SmokeWatch` (for
  * a Playwright page, `watchPage(page)`) to have calls that change the page
@@ -319,7 +326,7 @@ export async function runSmoke(
   call: ToolCaller,
   options: SmokeOptions = {},
   watch: SmokeWatch | (() => string) = {},
-): Promise<SmokeReport & { skipped: string[]; noInputs?: string[]; excludedByTools?: string[]; documentOnly?: string[] }> {
+): Promise<SmokeRunReport> {
   const { url: currentUrl, requests, dialogs } = typeof watch === "function" ? { url: watch, requests: undefined, dialogs: undefined } : watch;
   const ignored = requestFilter(options.ignoreRequests);
   const firstParty = new Set(

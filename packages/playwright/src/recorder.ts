@@ -55,6 +55,22 @@ export const RECORDER_SOURCE =
   const pageApi = window.__webmcpPage;
   const pendingDirect = Object.create(null);
   const pendingProto = Object.create(null);
+  const fixtureTag = Symbol("webmcp.fixture");
+  const fixtureTokens = new WeakSet();
+  function consumeFixtureOption(options) {
+    if (!options || typeof options !== "object") return false;
+    let token;
+    try {
+      token = options[fixtureTag];
+    } catch {
+      return false;
+    }
+    if (!token || !fixtureTokens.delete(token)) return false;
+    try {
+      delete options[fixtureTag];
+    } catch {}
+    return true;
+  }
   function pushToken(map, name) {
     const token = { consumed: false };
     (map[name] = map[name] || []).push(token);
@@ -76,6 +92,17 @@ export const RECORDER_SOURCE =
     if (list.length === 0) delete map[name];
     return true;
   }
+  Object.defineProperty(window, "__webmcpMarkFixtureOptions", {
+    value(opts) {
+      if (!opts || typeof opts !== "object") return;
+      const token = {};
+      fixtureTokens.add(token);
+      try {
+        Object.defineProperty(opts, fixtureTag, { value: token, enumerable: true, configurable: true });
+      } catch {}
+    },
+    configurable: true,
+  });
   Object.defineProperty(window, "__webmcpSuppressOnce", {
     value(name) {
       if (!name) return () => {};
@@ -125,7 +152,9 @@ export const RECORDER_SOURCE =
     const wrapped = async function (args, options) {
       const startedAt = Date.now();
       const impl = mocks[name] ? runMock.bind(null, name) : execute;
-      if (consumeToken(pendingDirect, name) || consumeToken(pendingProto, name)) return impl.call(this, args, options);
+      if (consumeFixtureOption(options) || consumeToken(pendingDirect, name) || consumeToken(pendingProto, name)) {
+        return impl.call(this, args, options);
+      }
       try {
         const result = await impl.call(this, args, options);
         report({
@@ -252,9 +281,11 @@ export const RECORDER_SOURCE =
     if (tag !== "Tool") return;
     const origExecute = proto.execute;
     const wrapped = async function (args, options) {
-      let fromFixture = Boolean(options && options.__playwrightWebmcp);
+      const markedFixture = consumeFixtureOption(options);
+      const legacyFlag = Boolean(options && options.__playwrightWebmcp);
+      const fromFixture = markedFixture || legacyFlag;
       let callOptions = options;
-      if (fromFixture) {
+      if (legacyFlag) {
         const { __playwrightWebmcp: _ignored, ...rest } = options;
         callOptions = rest;
       }
@@ -263,8 +294,6 @@ export const RECORDER_SOURCE =
         name = this && typeof this.name === "string" ? this.name : undefined;
       } catch {}
       if (!name) return origExecute.call(this, args, callOptions);
-      // If a page wrapped Tool.prototype.execute after us, page-api.ts used __webmcpSuppressOnce without __playwrightWebmcp.
-      if (!fromFixture && consumeToken(pendingDirect, name)) fromFixture = true;
       let sameFrame = true;
       try {
         if (this && "source" in this && this.source !== window) sameFrame = false;

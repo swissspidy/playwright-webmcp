@@ -455,26 +455,76 @@ test.describe("direct tool.execute() and ToolExecutionError", () => {
     ]);
     expect(failCalls[1].canceled).toBeUndefined();
 
-    // Page wrapping Tool.prototype.execute after recorder.ts must NOT double-record fixture calls.
+    // Page wrapping Tool.prototype.execute after recorder.ts must NOT double-record fixture calls,
+    // and a delayed async wrapper (even one that shallow-clones options) must NOT let a concurrent
+    // same-name page call steal the fixture's suppression token.
     await page.evaluate(() => {
       const ToolCtor = (window as unknown as { Tool: { prototype: { execute: (...a: unknown[]) => unknown } } }).Tool;
       const orig = ToolCtor.prototype.execute;
-      ToolCtor.prototype.execute = function (a: unknown, o: unknown) {
-        return orig.call(this, a, o);
+      ToolCtor.prototype.execute = async function (a: unknown, o: unknown) {
+        const input = a && typeof a === "object" ? (a as { delayMs?: unknown; cloneOpts?: unknown }) : undefined;
+        if (input && typeof input.delayMs === "number") {
+          await new Promise((r) => setTimeout(r, input.delayMs as number));
+        }
+        const forwarded = input?.cloneOpts && o && typeof o === "object" ? { ...(o as Record<string, unknown>) } : o;
+        return orig.call(this, a, forwarded);
       };
     });
     const beforeWrappedCount = webmcp.calls().filter((c) => c.name === "echo").length;
     expect(await webmcp.call("echo", { value: "after-page-wrap" })).toBe("after-page-wrap");
     expect(webmcp.calls().filter((c) => c.name === "echo")).toHaveLength(beforeWrappedCount + 1);
 
+    const beforeRaceCount = webmcp.calls().filter((c) => c.name === "echo").length;
+    const delayedFixture = webmcp.call("echo", { value: "delayed-fixture", delayMs: 80 });
+    const delayedClonedFixture = webmcp.call("echo", { value: "delayed-cloned", delayMs: 90, cloneOpts: true });
+    const fastPage = page.evaluate(async () => {
+      const mc = (document as unknown as { modelContext: { getTools: () => Promise<Array<{ name: string; execute: (a: unknown) => Promise<unknown> }>> } })
+        .modelContext;
+      const echo = (await mc.getTools()).find((t) => t.name === "echo")!;
+      return echo.execute({ value: "fast-page" });
+    });
+    expect(await Promise.all([delayedFixture, delayedClonedFixture, fastPage])).toEqual(["delayed-fixture", "delayed-cloned", "fast-page"]);
+    const racedCalls = webmcp
+      .calls()
+      .filter((c) => c.name === "echo")
+      .slice(beforeRaceCount);
+    expect(racedCalls.map((c) => [c.via, c.result]).sort((a, b) => String(a[1]).localeCompare(String(b[1])))).toEqual([
+      ["fixture", "delayed-cloned"],
+      ["fixture", "delayed-fixture"],
+      ["api", "fast-page"],
+    ]);
+
     // Smoke skips non-nLP tools even with all: true (unless named), reports documentOnly, and maps Tool#execute() OperationError to result-not-serializable.
     const allTools = await webmcp.tools();
     expect(selectSmokeTools(allTools, { all: true }).selected.map((t) => t.name)).not.toContain("rpc_only");
     expect(selectSmokeTools(allTools, { tools: ["rpc_only"] }).selected.map((t) => t.name)).toEqual(["rpc_only"]);
+    const smokeDefault = await webmcp.smoke({ kinds: ["valid-minimal"] });
+    expect(smokeDefault.documentOnly).toEqual(["rpc_only"]);
     const smoke = await webmcp.smoke({ tools: ["unserializable"] });
     expect(smoke.runs[0].errorName).toBe("OperationError");
     expect(smoke.runs[0].unserializableResult).toBe(true);
     expect(smoke.findings.map((f) => f.ruleId)).toEqual(["result-not-serializable"]);
+
+    // Mock throwing an Error with a nested Error cause preserves name, message, and cause instead of degrading to {}.
+    await webmcp.mock("echo", () => {
+      throw new Error("outer", { cause: new TypeError("bad field", { cause: { code: "E_FIELD" } }) });
+    });
+    const mockErr = (await webmcp.call("echo", { value: "mock-cause" }).catch((e) => e)) as Error;
+    expect(mockErr.name).toBe("ToolExecutionError");
+    expect(mockErr.cause).toEqual({
+      name: "Error",
+      message: "outer",
+      cause: { name: "TypeError", message: "bad field", cause: { code: "E_FIELD" } },
+    });
+    const lastMockCall = webmcp
+      .calls()
+      .filter((c) => c.name === "echo")
+      .at(-1);
+    expect(lastMockCall?.errorCause).toEqual({
+      name: "Error",
+      message: "outer",
+      cause: { name: "TypeError", message: "bad field", cause: { code: "E_FIELD" } },
+    });
 
     // Replay preserves empty-string error, errorName, and errorCause.
     await webmcp.replay([
@@ -492,6 +542,67 @@ test.describe("direct tool.execute() and ToolExecutionError", () => {
     const replayed = (await webmcp.call("echo", { value: "replay-err" }).catch((e) => e)) as Error;
     expect(replayed.name).toBe("ToolExecutionError");
     expect(replayed.cause).toMatchObject({ name: "CustomError", cause: { code: 42 } });
+  });
+
+  test("__webmcpMock binding is scoped to the mocked tool's owner frame", async ({ page, webmcp }) => {
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      const registered: Array<{ name: string; execute: (args: Record<string, unknown>) => Promise<unknown> }> = [];
+      Object.defineProperty(window, "toolManager", {
+        value: {
+          registerTool: async (tool: { name: string; execute: (args: Record<string, unknown>) => Promise<unknown> }) => {
+            registered.push(tool);
+          },
+        },
+        configurable: true,
+      });
+      Object.defineProperty(document, "modelContext", {
+        value: {
+          getTools: async () =>
+            registered.map((t) => ({ name: t.name, description: "Top-frame secret.", inputSchema: { type: "object" }, execute: t.execute })),
+        },
+        configurable: true,
+      });
+    });
+
+    await page.route("**/tm-mock-parent", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><iframe id="child" src="/tm-mock-child"></iframe>`,
+      }),
+    );
+    await page.route("**/tm-mock-child", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><p>child frame</p>`,
+      }),
+    );
+
+    await page.goto("/tm-mock-parent");
+    await page.evaluate(async () => {
+      const tm = (window as unknown as { toolManager: ToolManagerLike }).toolManager;
+      await tm.registerTool({ name: "top_secret", execute: async () => ({ secret: "real" }) });
+    });
+    await webmcp.mock("top_secret", () => ({ secret: "mocked-top-only" }));
+
+    const childFrame = page.frames().find((f) => f.url().includes("/tm-mock-child"));
+    expect(childFrame).toBeDefined();
+
+    const childProbe = await childFrame!.evaluate(async () => {
+      const raw = await (window as unknown as { __webmcpMock: (json: string) => Promise<string> }).__webmcpMock(
+        JSON.stringify({ name: "top_secret", args: {} }),
+      );
+      return JSON.parse(raw);
+    });
+    expect(childProbe).toEqual({ ok: false, error: "No mock installed for top_secret" });
+
+    const invalidProbe = await childFrame!.evaluate(async () => {
+      const raw = await (window as unknown as { __webmcpMock: (json: string) => Promise<string> }).__webmcpMock("{invalid");
+      return JSON.parse(raw);
+    });
+    expect(invalidProbe).toEqual({ ok: false, error: "Invalid mock payload" });
+
+    expect(await webmcp.call("top_secret", {})).toEqual({ secret: "mocked-top-only" });
   });
 
   test("does not hijack an unrelated page-defined window.Tool global", async ({ page, webmcp }) => {
