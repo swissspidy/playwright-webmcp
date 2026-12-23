@@ -429,3 +429,73 @@ test("schema-shape and schema-no-null-literals check outputSchema", () => {
     [],
   );
 });
+
+test("no-unknown-annotations flags keys outside WebMCP's ToolAnnotations with tailored guidance", () => {
+  const nullProto = Object.assign(Object.create(null), { destructiveHint: true, toString: true }) as Record<string, unknown>;
+  const inherited = Object.create({ destructiveHint: true }) as Record<string, unknown>;
+  const s = snap([
+    { name: "delete_post", annotations: { destructiveHint: true } },
+    { name: "delete_draft", annotations: { destructiveHint: true, consequentialHint: true } },
+    { name: "archive_post", annotations: { destructiveHint: true, consequential: false } },
+    { name: "list_posts", annotations: { destructiveHint: false, readOnlyHint: true } },
+    { name: "rename_post", annotations: { destructiveHint: false, consequentialHint: false } },
+    { name: "send_note", annotations: { destructiveHint: "true" } },
+    { name: "sync_feed", annotations: { idempotentHint: true, openWorldHint: false } },
+    { name: "search_docs", annotations: { title: "Search docs" } },
+    { name: "search_blog", title: "Search blog", annotations: { title: "Search blog" } },
+    { name: "search_blank", title: "   ", annotations: { title: "Search" } },
+    { name: "typo_tool", annotations: { readonlyHint: true, experimentalHint: false } },
+    { name: "purge_cache", annotations: nullProto },
+    // Clean or absent:
+    { name: "spec_keys", annotations: { readOnlyHint: true, consequentialHint: false, untrustedContentHint: true, debugging: false } },
+    { name: "cdp_keys", annotations: { readOnly: true, consequential: false, untrustedContent: false, debugging: true, autosubmit: true } },
+    { name: "unset_hint", annotations: { destructiveHint: undefined } },
+    { name: "inherited_hint", annotations: inherited },
+    { name: "array_annotations", annotations: [] as never },
+    { name: "no_annotations" },
+  ]);
+  const found = lint(s).findings.filter((f) => f.ruleId === "no-unknown-annotations");
+  assert.deepEqual(
+    found.map((f) => [f.tool, f.path]),
+    [
+      ["delete_post", "/annotations/destructiveHint"],
+      ["delete_draft", "/annotations/destructiveHint"],
+      ["archive_post", "/annotations/destructiveHint"],
+      ["list_posts", "/annotations/destructiveHint"],
+      ["rename_post", "/annotations/destructiveHint"],
+      ["send_note", "/annotations/destructiveHint"],
+      ["sync_feed", "/annotations/idempotentHint"],
+      ["sync_feed", "/annotations/openWorldHint"],
+      ["search_docs", "/annotations/title"],
+      ["search_blog", "/annotations/title"],
+      ["search_blank", "/annotations/title"],
+      ["typo_tool", "/annotations/readonlyHint"],
+      ["typo_tool", "/annotations/experimentalHint"],
+      ["purge_cache", "/annotations/destructiveHint"],
+      ["purge_cache", "/annotations/toString"],
+    ],
+  );
+  for (const f of found) assert.equal(f.severity, "warning");
+
+  const help = (tool: string, path: string) => found.find((f) => f.tool === tool && f.path === path)!.help!;
+  assert.match(help("delete_post", "/annotations/destructiveHint"), /Replace it with consequentialHint: true\./);
+  assert.match(help("delete_draft", "/annotations/destructiveHint"), /already set\. Remove destructiveHint\./);
+  assert.match(help("archive_post", "/annotations/destructiveHint"), /currently false\)\. Remove destructiveHint, and set consequentialHint: true/);
+  assert.match(help("list_posts", "/annotations/destructiveHint"), /Replace it with consequentialHint, or remove it/);
+  assert.match(help("rename_post", "/annotations/destructiveHint"), /already set\. Remove destructiveHint\./);
+  assert.match(help("send_note", "/annotations/destructiveHint"), /Replace it with consequentialHint, or remove it/);
+  assert.match(help("sync_feed", "/annotations/idempotentHint"), /idempotentHint; WebMCP has no equivalent annotation\. Remove it\./);
+  assert.match(help("sync_feed", "/annotations/openWorldHint"), /openWorldHint; WebMCP has no equivalent annotation\. Remove it\./);
+  assert.match(help("search_docs", "/annotations/title"), /Move it to the tool's title field/);
+  assert.match(help("search_blog", "/annotations/title"), /already sets title\. Remove annotations\.title\./);
+  assert.match(help("search_blank", "/annotations/title"), /Move it to the tool's title field/);
+  assert.match(help("typo_tool", "/annotations/readonlyHint"), /readOnlyHint, consequentialHint, untrustedContentHint, debugging.*"allow"/);
+
+  const allowed = lint(snap([{ name: "typo_tool", annotations: { readonlyHint: true, experimentalHint: false, idempotentHint: true } }]), {
+    rules: { "no-unknown-annotations": { allow: ["experimentalHint", "idempotentHint"] } },
+  }).findings.filter((f) => f.ruleId === "no-unknown-annotations");
+  assert.deepEqual(
+    allowed.map((f) => f.path),
+    ["/annotations/readonlyHint"],
+  );
+});

@@ -2,6 +2,7 @@
  * Tool contracts: a stable, diffable description of what a page exposes to
  * agents, suitable for storing as a snapshot in the repository.
  */
+import { KNOWN_ANNOTATION_KEYS } from "./annotations.js";
 import { schemaProperties, schemaRequired } from "./rules/helpers.js";
 import type { JsonSchema, PageSnapshot, ToolSnapshot, ToolSource } from "./types.js";
 
@@ -50,22 +51,10 @@ function sortKeys(value: unknown): unknown {
  * an annotation on declarative tools while the page-side collector only knows
  * it from the form attribute; fold it in so both collectors agree.
  */
-const DEFAULT_FALSE_HINTS = new Set([
-  "readOnlyHint",
-  "consequentialHint",
-  "untrustedContentHint",
-  "debugging",
-  // The CDP domain's spellings, for snapshots built from its registry.
-  "readOnly",
-  "consequential",
-  "untrustedContent",
-  "autosubmit",
-]);
-
 function contractAnnotations(tool: ToolSnapshot): Record<string, unknown> | undefined {
   const annotations: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(tool.annotations ?? {})) {
-    if (value === false && DEFAULT_FALSE_HINTS.has(key)) continue;
+    if (value === false && KNOWN_ANNOTATION_KEYS.has(key)) continue;
     annotations[key] = value;
   }
   if (tool.declarative?.autosubmit && annotations.autosubmit === undefined) annotations.autosubmit = true;

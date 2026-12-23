@@ -1286,3 +1286,71 @@ test("window.toolManager ToolManagerTool with naturalLanguageProperties", () => 
     ],
   });
 });
+
+test("no-unknown-annotations points at each unknown annotation value and supports allow", () => {
+  assert.equal(plugin.configs.recommended.rules?.["webmcp/no-unknown-annotations"], "warn");
+  tester.run("no-unknown-annotations", plugin.rules["no-unknown-annotations"], {
+    valid: [
+      good,
+      `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: { readOnlyHint: false, consequentialHint: true, untrustedContentHint: false, debugging: false } });`,
+      `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: dynamicAnnotations });`,
+      `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: { destructiveHint: undefined } });`,
+      {
+        code: `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: { experimentalHint: true } });`,
+        options: [{ allow: ["experimentalHint"] }],
+      },
+    ],
+    invalid: [
+      {
+        code: `mc.registerTool({
+  name: "delete_post",
+  description: "Delete a post permanently by its id.",
+  inputSchema: { type: "object", properties: {} },
+  annotations: { destructiveHint: true },
+});`,
+        errors: [{ messageId: "finding", line: 5, column: 35 }],
+      },
+      // A dynamic inputSchema must not suppress a finding on annotations.
+      {
+        code: `mc.registerTool({
+  name: "delete_post",
+  description: "Delete a post permanently by its id.",
+  inputSchema: buildSchema(),
+  annotations: { destructiveHint: true, consequentialHint: true },
+});`,
+        errors: [{ messageId: "finding", line: 5, column: 35 }],
+      },
+      // Multiple unknown annotations, including under ToolManagerTool.naturalLanguageProperties, with `allow` filtering one out.
+      {
+        code: `window.toolManager.registerTool({
+  name: "list_posts",
+  naturalLanguageProperties: {
+    description: "List all published posts in the blog.",
+    inputSchema: { type: "object", properties: {} },
+    outputSchema: { type: "object", properties: {} },
+    annotations: {
+      idempotentHint: true,
+      openWorldHint: false,
+      experimentalHint: true,
+    },
+  },
+  execute() {},
+});`,
+        options: [{ allow: ["experimentalHint"] }],
+        errors: [
+          { messageId: "finding", line: 8, column: 23 },
+          { messageId: "finding", line: 9, column: 22 },
+        ],
+      },
+      // A key containing "/" falls back to the annotations object literal.
+      {
+        code: `mc.registerTool({
+  name: "list_posts",
+  description: "List all published posts in the blog.",
+  annotations: { "vendor/hint": true },
+});`,
+        errors: [{ messageId: "finding", line: 4, column: 16 }],
+      },
+    ],
+  });
+});

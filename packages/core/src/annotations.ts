@@ -18,25 +18,46 @@ export interface ToolHints {
   autosubmit?: boolean;
 }
 
-const HINT_KEYS: Record<keyof ToolHints, string[]> = {
-  readOnly: ["readOnlyHint", "readOnly"],
-  consequential: ["consequentialHint", "consequential"],
-  untrustedContent: ["untrustedContentHint", "untrustedContent"],
-  debugging: ["debugging"],
-  autosubmit: ["autosubmit"],
+/**
+ * Annotation keys defined by WebMCP's `ToolAnnotations` dictionary.
+ * Checked at compile time against `webmcp-types` in
+ * `packages/playwright/tests/annotations.typecheck.ts`.
+ */
+export const SPEC_ANNOTATION_KEYS = ["readOnlyHint", "consequentialHint", "untrustedContentHint", "debugging"] as const;
+
+export type SpecAnnotationKey = (typeof SPEC_ANNOTATION_KEYS)[number];
+
+const SPEC_HINT_FIELDS: Record<SpecAnnotationKey, keyof ToolHints> = {
+  readOnlyHint: "readOnly",
+  consequentialHint: "consequential",
+  untrustedContentHint: "untrustedContent",
+  debugging: "debugging",
 };
+
+/** Additional spellings reported by the CDP `WebMCP` domain. */
+const CDP_HINT_FIELDS: Record<string, keyof ToolHints> = {
+  readOnly: "readOnly",
+  consequential: "consequential",
+  untrustedContent: "untrustedContent",
+  autosubmit: "autosubmit",
+};
+
+/** Maps each known annotation key (spec or CDP spelling) to its `ToolHints` field. Spec spellings come first. */
+export const HINT_FIELD_BY_KEY: ReadonlyMap<string, keyof ToolHints> = new Map<string, keyof ToolHints>([
+  ...(Object.entries(SPEC_HINT_FIELDS) as Array<[string, keyof ToolHints]>),
+  ...(Object.entries(CDP_HINT_FIELDS) as Array<[string, keyof ToolHints]>),
+]);
+
+/** All annotation keys defined by WebMCP or reported by the CDP `WebMCP` domain. */
+export const KNOWN_ANNOTATION_KEYS: ReadonlySet<string> = new Set(HINT_FIELD_BY_KEY.keys());
 
 export function toolHints(annotations: Record<string, unknown> | null | undefined): ToolHints {
   const out: ToolHints = {};
   if (!annotations || typeof annotations !== "object") return out;
-  for (const [hint, keys] of Object.entries(HINT_KEYS) as Array<[keyof ToolHints, string[]]>) {
-    for (const key of keys) {
-      const value = annotations[key];
-      if (typeof value === "boolean") {
-        out[hint] = value;
-        break;
-      }
-    }
+  for (const [key, hint] of HINT_FIELD_BY_KEY) {
+    if (out[hint] !== undefined || !Object.hasOwn(annotations, key)) continue;
+    const value = annotations[key];
+    if (typeof value === "boolean") out[hint] = value;
   }
   return out;
 }

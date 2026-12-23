@@ -42,7 +42,7 @@ const NEEDS: Record<string, string[]> = {
  * Rules whose paths start at the tool (`/title`, `/annotations/...`) and not at its input schema.
  * A schema can have a `title` of its own, so the path alone does not say which is meant.
  */
-const TOOL_PATH_RULES = new Set(["tool-title-missing", "annotations-explicit", "description-injection"]);
+const TOOL_PATH_RULES = new Set(["tool-title-missing", "annotations-explicit", "no-unknown-annotations", "description-injection"]);
 
 function toolField(finding: Finding): "title" | "annotations" | undefined {
   if (!TOOL_PATH_RULES.has(finding.ruleId)) return undefined;
