@@ -7,7 +7,7 @@
 import { HINT_FIELD_BY_KEY, KNOWN_ANNOTATION_KEYS, SPEC_ANNOTATION_KEYS, toolHints } from "../annotations.js";
 import { namingStyle, type NamingStyle } from "./naming.js";
 import type { Finding } from "../types.js";
-import { defineRule, finding, forEachTool, opt } from "./helpers.js";
+import { defineRule, finding, forEachTool, isAgentTool, opt } from "./helpers.js";
 
 export const annotationsExplicit = defineRule({
   id: "annotations-explicit",
@@ -19,7 +19,7 @@ export const annotationsExplicit = defineRule({
   check: (ctx) => {
     const fields = opt<string[]>(ctx, "fields", ["readOnlyHint", "consequentialHint"]);
     return forEachTool(ctx, (tool) => {
-      if (tool.source === "declarative") return [];
+      if (tool.source === "declarative" || !isAgentTool(tool)) return [];
       const annotations = (tool.annotations ?? {}) as Record<string, unknown>;
       const hints = toolHints(tool.annotations);
       return fields
@@ -110,7 +110,7 @@ export const toolTitleMissing = defineRule({
   enabled: false,
   check: (ctx) =>
     forEachTool(ctx, (tool) =>
-      tool.source === "declarative" || (typeof tool.title === "string" && tool.title.trim())
+      tool.source === "declarative" || !isAgentTool(tool) || (typeof tool.title === "string" && tool.title.trim())
         ? []
         : [finding(toolTitleMissing, `Tool "${tool.name}" has no title.`, { tool: tool.name, frame: tool.frame, path: "/title" })],
     ),

@@ -1,5 +1,5 @@
 import type { Finding } from "../types.js";
-import { defineRule, finding, schemaProperties } from "./helpers.js";
+import { defineRule, finding, isAgentTool, schemaProperties } from "./helpers.js";
 
 export type NamingStyle = "snake_case" | "camelCase" | "kebab-case" | "dot.separated" | "PascalCase" | "single" | "mixed";
 
@@ -28,7 +28,7 @@ export const namingConsistency = defineRule({
   severity: "warning",
   check: (ctx) => {
     const out: Finding[] = [];
-    const tools = ctx.snapshot.tools;
+    const tools = ctx.snapshot.tools.filter(isAgentTool);
     const toolStyles = tools.map((t) => namingStyle(t.name));
     const lead = dominant(toolStyles);
     if (lead) {

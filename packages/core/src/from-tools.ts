@@ -6,9 +6,20 @@
  * Puppeteer, WebDriver or any other browser driver.
  */
 import type { FrameCollectResult } from "./collect.js";
+import type { ToolContract } from "./contract.js";
 import type { EvalToolsSchema } from "./evals-types.js";
 import { lint } from "./lint.js";
 import type { DeclarativeInfo, JsonSchema, LintOptions, LintResult, PageSnapshot, ToolSnapshot, ToolSource } from "./types.js";
+
+/** The `naturalLanguageProperties` dictionary of a `ToolManagerTool`. */
+export interface NaturalLanguagePropertiesLike {
+  title?: string;
+  description?: string | null;
+  inputSchema?: JsonSchema | null;
+  outputSchema?: JsonSchema | null;
+  annotations?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
 
 /** The subset of a WebMCP tool definition the rules look at. Extra keys such as `execute` are ignored. */
 export interface ToolDefinitionLike {
@@ -18,6 +29,10 @@ export interface ToolDefinitionLike {
   inputSchema?: JsonSchema | null;
   outputSchema?: JsonSchema | null;
   annotations?: Record<string, unknown> | null;
+  /** `ToolManagerTool` shape: when provided, NL fields are read from here instead of the top level. */
+  naturalLanguageProperties?: NaturalLanguagePropertiesLike | null;
+  /** Set to false for a `ToolManagerTool` registered without `naturalLanguageProperties` (document-to-document only). */
+  hasNaturalLanguageProperties?: boolean;
   /** Origins passed as `registerTool(tool, { exposedTo })`. */
   exposedTo?: string[];
   /** "declarative" for a `<form toolname>` tool; default "imperative". */
@@ -38,7 +53,7 @@ export interface SnapshotFromFramesOptions {
 }
 
 /** Anything `lintTools()` accepts. */
-export type LintInput = PageSnapshot | ToolDefinitionLike[] | EvalToolsSchema;
+export type LintInput = PageSnapshot | ToolDefinitionLike[] | EvalToolsSchema | ToolContract;
 
 function originOf(url: string): string {
   try {
@@ -57,11 +72,11 @@ export function isToolsSchema(value: unknown): value is EvalToolsSchema {
 }
 
 /**
- * Build a single-frame snapshot from plain tool definitions, or from a
- * `webmcp-evals` tools file (the shape `webmcp-evals local -t` reads and the
- * Playwright reporter writes as `tools.json`).
+ * Build a single-frame snapshot from plain tool definitions, a `ToolContract`,
+ * or a `webmcp-evals` tools file (the shape `webmcp-evals local -t` reads and
+ * the Playwright reporter writes as `tools.json`).
  */
-export function snapshotFromTools(tools: ToolDefinitionLike[] | EvalToolsSchema, options: SnapshotFromToolsOptions = {}): PageSnapshot {
+export function snapshotFromTools(tools: ToolDefinitionLike[] | EvalToolsSchema | ToolContract, options: SnapshotFromToolsOptions = {}): PageSnapshot {
   const list: ToolDefinitionLike[] = Array.isArray(tools) ? tools : (tools.tools as unknown as ToolDefinitionLike[]);
   const url = options.url ?? "about:blank";
   const origin = originOf(url);
@@ -70,22 +85,33 @@ export function snapshotFromTools(tools: ToolDefinitionLike[] | EvalToolsSchema,
     capturedAt: new Date().toISOString(),
     frames: [{ url, origin, isTop: true, api: "none" }],
     tools: list.map((t) => {
+      const rawNlp = t != null && typeof t === "object" && "naturalLanguageProperties" in t ? t.naturalLanguageProperties : undefined;
+      const hasNlpProp = rawNlp !== undefined;
+      const isDeclarative = t?.source === "declarative";
+      const isNonNlp = !isDeclarative && t?.hasNaturalLanguageProperties === false && !hasNlpProp;
+      const nlp =
+        hasNlpProp && rawNlp && typeof rawNlp === "object" && !Array.isArray(rawNlp)
+          ? rawNlp
+          : hasNlpProp || isNonNlp
+            ? ({} as NaturalLanguagePropertiesLike)
+            : t;
       const tool: ToolSnapshot = {
         name: String(t?.name ?? ""),
-        description: typeof t?.description === "string" ? t.description : "",
+        description: typeof nlp?.description === "string" ? nlp.description : "",
         // A schema that is not an object (a string, a number) is kept, so schema-shape can report it rather than treat it as absent.
-        inputSchema: t?.inputSchema === undefined || t?.inputSchema === null ? null : (t.inputSchema as JsonSchema),
-        ...(t?.outputSchema != null ? { outputSchema: t.outputSchema } : {}),
+        inputSchema: nlp?.inputSchema === undefined || nlp?.inputSchema === null ? null : (nlp.inputSchema as JsonSchema),
+        ...(nlp?.outputSchema != null ? { outputSchema: nlp.outputSchema } : {}),
         origin,
         frame: 0,
-        source: t?.source === "declarative" ? "declarative" : "imperative",
+        source: isDeclarative ? "declarative" : "imperative",
       };
+      if (isNonNlp) tool.hasNaturalLanguageProperties = false;
       if (tool.source === "declarative") {
         tool.hasExecute = true;
         if (t.declarative && typeof t.declarative === "object") tool.declarative = t.declarative;
       }
-      if (typeof t?.title === "string" && t.title) tool.title = t.title;
-      if (t?.annotations && typeof t.annotations === "object") tool.annotations = t.annotations;
+      if (typeof nlp?.title === "string" && nlp.title) tool.title = nlp.title;
+      if (nlp?.annotations && typeof nlp.annotations === "object") tool.annotations = nlp.annotations;
       if (Array.isArray(t?.exposedTo)) tool.exposedTo = t.exposedTo.map(String);
       return tool;
     }),

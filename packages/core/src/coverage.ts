@@ -26,9 +26,10 @@ export interface CoverageReport {
   uncalled: string[];
 }
 
-export function computeCoverage(tools: Pick<ToolSnapshot, "name" | "inputSchema">[], calls: RecordedCall[]): CoverageReport {
+export function computeCoverage(tools: Pick<ToolSnapshot, "name" | "inputSchema" | "hasNaturalLanguageProperties">[], calls: RecordedCall[]): CoverageReport {
   const byName = new Map<string, ToolCoverage>();
   for (const t of tools) {
+    if (t.hasNaturalLanguageProperties === false) continue;
     if (byName.has(t.name)) continue;
     const parameters = Object.keys(schemaProperties(t.inputSchema));
     byName.set(t.name, {

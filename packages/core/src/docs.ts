@@ -45,6 +45,7 @@ export function renderToolDocs(contract: ToolContract, options: DocsOptions = {}
     if (tool.title) lines.push(`**${tool.title}**`, "");
     if (tool.description) lines.push(tool.description, "");
     const meta: string[] = [`Registered ${tool.source === "declarative" ? "declaratively (form)" : "imperatively"}`];
+    if (tool.hasNaturalLanguageProperties === false) meta.push("document-only (not exposed to agents)");
     const hints = toolHints(tool.annotations);
     if (hints.readOnly) meta.push("read-only");
     if (hints.consequential) meta.push("consequential");
@@ -56,6 +57,8 @@ export function renderToolDocs(contract: ToolContract, options: DocsOptions = {}
     const required = new Set(schemaRequired(tool.inputSchema));
     if (Object.keys(props).length) {
       appendSchemaTable(lines, "Parameter", props, required);
+    } else if (tool.hasNaturalLanguageProperties === false) {
+      lines.push("No natural-language schema (document-to-document only).", "");
     } else {
       lines.push("No parameters.", "");
     }

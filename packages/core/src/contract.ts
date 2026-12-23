@@ -13,6 +13,8 @@ export interface ContractTool {
   inputSchema: JsonSchema | null;
   outputSchema?: JsonSchema | null;
   annotations?: Record<string, unknown>;
+  /** False when registered via ToolManager without naturalLanguageProperties (document-to-document only). */
+  hasNaturalLanguageProperties?: boolean;
   source: ToolSource;
   origin: string;
 }
@@ -70,10 +72,17 @@ export function toContract(snapshot: PageSnapshot): ToolContract {
       inputSchema: (sortKeys(t.inputSchema ?? null) as JsonSchema | null) ?? null,
       ...(t.outputSchema != null ? { outputSchema: sortKeys(t.outputSchema) as JsonSchema } : {}),
       annotations: contractAnnotations(t),
+      ...(t.hasNaturalLanguageProperties === false ? { hasNaturalLanguageProperties: false } : {}),
       source: t.source,
       origin: t.origin,
     }))
-    .sort((a, b) => a.name.localeCompare(b.name) || a.origin.localeCompare(b.origin) || a.source.localeCompare(b.source));
+    .sort(
+      (a, b) =>
+        a.name.localeCompare(b.name) ||
+        a.origin.localeCompare(b.origin) ||
+        a.source.localeCompare(b.source) ||
+        Number(a.hasNaturalLanguageProperties === false) - Number(b.hasNaturalLanguageProperties === false),
+    );
   return { version: 1, tools };
 }
 
@@ -136,7 +145,9 @@ function diffTool(prev: ContractTool, t: ContractTool): ContractChange[] {
   out.push(...outputSchemaChanges(t.name, prev.outputSchema, t.outputSchema));
   if (JSON.stringify(sortKeys(prev.annotations ?? null)) !== JSON.stringify(sortKeys(t.annotations ?? null)))
     out.push({ kind: "annotations-changed", tool: t.name, detail: "annotations changed" });
-  if (prev.source !== t.source) out.push({ kind: "source-changed", tool: t.name, detail: `${prev.source} -> ${t.source}` });
+  const prevSource = prev.hasNaturalLanguageProperties === false ? `${prev.source} (document-only)` : prev.source;
+  const nextSource = t.hasNaturalLanguageProperties === false ? `${t.source} (document-only)` : t.source;
+  if (prevSource !== nextSource) out.push({ kind: "source-changed", tool: t.name, detail: `${prevSource} -> ${nextSource}` });
   return out;
 }
 

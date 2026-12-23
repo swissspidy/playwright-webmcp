@@ -341,3 +341,73 @@ mc?.registerTool({
     ],
   );
 });
+
+test("oxlint runs no-legacy-api, no-flat-tool-properties, and non-nLP ToolManagerTool checks on TypeScript", () => {
+  const { status, stdout, stderr } = runOxlint(
+    {
+      "tm.ts": `import type { ModelContextTool, ToolManager, ToolManagerTool } from "webmcp-types";
+export const rpc = { name: "sync_state", execute() {} } satisfies ToolManagerTool;
+export const flatSatisfies = { name: "search", description: "Search items.", execute() {} } satisfies ToolManagerTool;
+export const flatTyped: ToolManagerTool = { name: "lookup", title: "Lookup", naturalLanguageProperties: { description: "Look up an item by id.", inputSchema: { type: "object", properties: {} }, outputSchema: { type: "object", properties: {} } }, execute() {} };
+window.toolManager.registerTool(flatTyped);
+export const hasLegacy = "modelContext" in navigator;
+const mc = navigator.modelContext;
+mc.provideContext({ tools: [] });
+document.modelContext.unregisterTool("sync_state");
+export function ok(navigator: { modelContext: unknown }) { return navigator.modelContext; }
+export function reg(tm: ToolManager) {
+  const t: ToolManagerTool = { name: "rpc_param", execute() {} };
+  tm.registerTool(t);
+  tm.registerTool({ name: "rpc_sat", execute() {} } satisfies ToolManagerTool);
+  const flat: ToolManagerTool = { name: "rpc_flat", description: "short", execute() {} };
+  tm.registerTool(flat);
+}
+export const outerWins = ({ name: "cast_tool", description: "short", execute() {} } satisfies ModelContextTool) as unknown as ToolManagerTool;
+export const mut: ToolManagerTool = { name: "mut_tool", description: "short", execute() {} };
+delete (mut as Record<string, unknown>).description;
+`,
+    },
+    {
+      jsPlugins: [{ name: "webmcp", specifier: pluginPath }],
+      rules: {
+        "webmcp/description-missing": "error",
+        "webmcp/description-length": "error",
+        "webmcp/no-flat-tool-properties": "error",
+        "webmcp/no-legacy-api": "error",
+      },
+    },
+  );
+  assert.equal(status, 1, stderr);
+  const found = diagnostics(stdout)
+    .map((d) => [d.rule, d.line] as const)
+    .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]));
+  assert.deepEqual(found, [
+    ["webmcp(no-flat-tool-properties)", 3],
+    // flatTyped is both typed and passed to registerTool(), so it is reported once.
+    ["webmcp(no-flat-tool-properties)", 4],
+    ["webmcp(no-legacy-api)", 6],
+    ["webmcp(no-legacy-api)", 7],
+    ["webmcp(no-legacy-api)", 8],
+    ["webmcp(no-legacy-api)", 9],
+    // reg(): flat gets no-flat-tool-properties only (no contradictory description-length), and rpc_param / rpc_sat skip description-missing.
+    ["webmcp(no-flat-tool-properties)", 15],
+    // outerWins uses the outermost ToolManagerTool wrapper; mut is skipped because it is mutated in place.
+    ["webmcp(no-flat-tool-properties)", 18],
+  ]);
+
+  // settings.webmcp.toolObjects: false disables standalone ToolManagerTool checks in no-flat-tool-properties.
+  const disabled = runOxlint(
+    {
+      "disabled.ts": `import type { ToolManagerTool } from "webmcp-types";
+export const flat: ToolManagerTool = { name: "search", description: "Search items.", execute() {} };
+`,
+    },
+    {
+      jsPlugins: [{ name: "webmcp", specifier: pluginPath }],
+      settings: { webmcp: { toolObjects: false } },
+      rules: { "webmcp/no-flat-tool-properties": "error" },
+    },
+  );
+  assert.equal(disabled.status, 0, disabled.stderr);
+  assert.deepEqual(diagnostics(disabled.stdout), []);
+});

@@ -1,5 +1,5 @@
 import { cosineWithNorms, lexicalSimilarity, termVector, vectorNorm, type SimilarityFn } from "../similarity.js";
-import { defineRule, finding, opt } from "./helpers.js";
+import { defineRule, finding, isAgentTool, opt } from "./helpers.js";
 
 export const duplicateToolName = defineRule({
   id: "duplicate-tool-name",
@@ -35,7 +35,7 @@ export const similarDescriptions = defineRule({
   check: (ctx) => {
     const threshold = opt(ctx, "threshold", 0.7);
     const similarity = opt<SimilarityFn>(ctx, "similarity", lexicalSimilarity);
-    const tools = ctx.snapshot.tools.filter((t) => t.description?.trim());
+    const tools = ctx.snapshot.tools.filter((t) => isAgentTool(t) && t.description?.trim());
     // Precompute unigram/bigram vectors once in O(N) instead of O(N^2) when using the default lexical scorer.
     const precomputed =
       similarity === lexicalSimilarity
@@ -71,7 +71,7 @@ export const tooManyTools = defineRule({
   defaults: { max: 20 },
   check: (ctx) => {
     const max = opt(ctx, "max", 20);
-    const n = ctx.snapshot.tools.length;
+    const n = ctx.snapshot.tools.filter(isAgentTool).length;
     return n > max
       ? [
           finding(tooManyTools, `${n} tools are exposed on this page; consider keeping it under ${max}.`, {

@@ -2,7 +2,7 @@
 
 # Rules
 
-33 rules: 29 from the `@swissspidy/webmcp-lint` engine and 4 that exist only as ESLint rules.
+35 rules: 29 from the `@swissspidy/webmcp-lint` engine and 6 that exist only as ESLint rules.
 
 Every page here is generated from the rule itself, so the severities, defaults and options on them are the ones the code actually uses.
 
@@ -49,7 +49,7 @@ Judge the tool surface as a whole, so they need a full snapshot and have no ESLi
 | [`too-many-tools`](./too-many-tools.md)                     | `warning` | on      | Large tool lists overflow small on-device model contexts and degrade tool selection.                                                                                                                 |
 | [`tool-shadowing`](./tool-shadowing.md)                     | `error`   | on      | Two tools whose names read alike, registered from different frames, origins or scripts: an agent choosing between them is choosing by a difference it cannot see.                                    |
 
-## ESLint-only rules (4)
+## ESLint-only rules (6)
 
 Read the source rather than a tool definition, so they have no engine counterpart.
 
@@ -57,5 +57,7 @@ Read the source rather than a tool definition, so they have no engine counterpar
 | ---------------------------------------------------------------------- | ------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`webmcp/consequential-abort-signal`](./consequential-abort-signal.md) | `suggestion` | yes              | A tool that declares consequentialHint and waits in its execute should read the abort signal it is given; a canceled call keeps running otherwise, and its side effect happens after the agent was told it did not. |
 | [`webmcp/navigation-consequential`](./navigation-consequential.md)     | `suggestion` | yes              | A tool whose execute navigates changes what the user sees and, across documents, unregisters the page's tools; it should say so with consequentialHint and must not claim readOnlyHint.                             |
+| [`webmcp/no-flat-tool-properties`](./no-flat-tool-properties.md)       | `problem`    | yes              | ToolManagerTool nests title, description, inputSchema, outputSchema and annotations under naturalLanguageProperties; top-level copies are silently ignored by WebIDL.                                               |
 | [`webmcp/no-interpolated-text`](./no-interpolated-text.md)             | `suggestion` | yes              | Tool names, titles and descriptions should be written out, not assembled at runtime from values the author cannot name the source of.                                                                               |
+| [`webmcp/no-legacy-api`](./no-legacy-api.md)                           | `problem`    | yes              | Flags WebMCP APIs removed from the specification: navigator.modelContext (moved to document.modelContext) and provideContext(), clearContext() and unregisterTool() (replaced by registerTool(tool, { signal })).   |
 | [`webmcp/valid-event-name`](./valid-event-name.md)                     | `problem`    | yes              | ToolManager fires toolactivated and toolcancel (ModelContext also fires toolchange); a listener on window.toolManager or document.modelContext for any other tool* event never runs.                                |

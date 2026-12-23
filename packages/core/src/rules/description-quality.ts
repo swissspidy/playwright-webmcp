@@ -1,4 +1,4 @@
-import { defineRule, finding, forEachTool, opt, propertySchemas } from "./helpers.js";
+import { defineRule, finding, forEachTool, isAgentTool, opt, propertySchemas } from "./helpers.js";
 
 export const descriptionMissing = defineRule({
   id: "description-missing",
@@ -7,8 +7,8 @@ export const descriptionMissing = defineRule({
   severity: "error",
   check: (ctx) =>
     forEachTool(ctx, (tool) =>
-      // Declarative forms with DOM metadata are covered by declarative-description.
-      (tool.source === "declarative" && tool.declarative) || (tool.description && tool.description.trim())
+      // Declarative forms with DOM metadata are covered by declarative-description; non-nLP tools are document-only.
+      !isAgentTool(tool) || (tool.source === "declarative" && tool.declarative) || (tool.description && tool.description.trim())
         ? []
         : [finding(descriptionMissing, `Tool "${tool.name}" has no description.`, { tool: tool.name, frame: tool.frame })],
     ),
@@ -24,6 +24,7 @@ export const descriptionLength = defineRule({
     const min = opt(ctx, "min", 20);
     const max = opt(ctx, "max", 600);
     return forEachTool(ctx, (tool) => {
+      if (!isAgentTool(tool)) return [];
       const len = (tool.description ?? "").trim().length;
       if (!len) return [];
       if (len < min)
@@ -104,6 +105,7 @@ export const descriptionWhenToUse = defineRule({
   enabled: false,
   check: (ctx) =>
     forEachTool(ctx, (tool) => {
+      if (!isAgentTool(tool)) return [];
       const text = (tool.description ?? "").trim();
       if (!text || WHEN_TO_USE.test(text)) return [];
       return [

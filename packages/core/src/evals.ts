@@ -48,6 +48,7 @@ export function toToolsSchema(snapshot: Pick<PageSnapshot, "tools">): EvalToolsS
   const seen = new Set<string>();
   const tools = [];
   for (const t of snapshot.tools) {
+    if (t.hasNaturalLanguageProperties === false) continue;
     if (seen.has(t.name)) continue;
     seen.add(t.name);
     tools.push({ name: t.name, description: t.description ?? "", inputSchema: t.inputSchema ?? null, outputSchema: t.outputSchema ?? null });

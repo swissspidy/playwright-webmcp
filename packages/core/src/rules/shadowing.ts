@@ -13,7 +13,7 @@
  * your static lint will never see.
  */
 import type { Finding, ToolSnapshot } from "../types.js";
-import { defineRule, finding, opt } from "./helpers.js";
+import { defineRule, finding, isAgentTool, opt } from "./helpers.js";
 
 /** Lowercased with separators dropped: what is left when a model reads a name rather than parses it. */
 export function confusableForm(name: string): string {
@@ -81,7 +81,7 @@ export const toolShadowing = defineRule({
   defaults: { minLength: 4 },
   check: (ctx) => {
     const minLength = opt(ctx, "minLength", 4);
-    const items = ctx.snapshot.tools.map((tool) => ({
+    const items = ctx.snapshot.tools.filter(isAgentTool).map((tool) => ({
       tool,
       form: confusableForm(tool.name),
       script: registrationOrigin(tool),

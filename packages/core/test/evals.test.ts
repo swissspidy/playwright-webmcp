@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { toEvalCase, toToolsSchema } from "../src/evals.js";
-import { snapshotFromTools } from "../src/from-tools.js";
+import { lintTools, snapshotFromTools } from "../src/from-tools.js";
 import type { RecordedCall } from "../src/types.js";
 
 const calls: RecordedCall[] = [
@@ -42,6 +42,20 @@ test("toToolsSchema dedupes by name and matches the CLI's tools.json shape", () 
     { name: "a", description: "dup", inputSchema: null, origin: "o", frame: 1, source: "imperative" as const },
   ];
   assert.deepEqual(toToolsSchema({ tools }), { tools: [{ name: "a", description: "A", inputSchema: { type: "object" }, outputSchema: null }] });
+});
+
+test("toToolsSchema excludes document-only tools and does not let them shadow agent tools", () => {
+  const snap = snapshotFromTools([
+    { name: "widget.sync", hasNaturalLanguageProperties: false },
+    { name: "search", hasNaturalLanguageProperties: false },
+    { name: "search", description: "Search the product catalogue by keyword and return matches.", inputSchema: { type: "object", properties: {} } },
+  ]);
+  const schema = toToolsSchema(snap);
+  assert.deepEqual(
+    schema.tools.map((t) => t.name),
+    ["search"],
+  );
+  assert.equal(lintTools(schema).findings.length, 0);
 });
 
 test("declared, unconstrained, and unavailable result schemas survive tools.json round trips", () => {

@@ -9,7 +9,7 @@
 import type { Rule as ESLintRule } from "eslint";
 import type * as ESTree from "estree";
 import { snapshotFromTools, type Finding, type PageSnapshot, type Rule as LintRule } from "@swissspidy/webmcp-lint";
-import { DYNAMIC, findProperty, naturalLanguageObject, nodeAtPath, toolFromObject, unwrap, type ExtractedTool, type Resolver } from "./extract.js";
+import { DYNAMIC, INVALID_NL, findProperty, naturalLanguageObject, nodeAtPath, toolFromObject, unwrap, type ExtractedTool, type Resolver } from "./extract.js";
 import { discoverTools, mutates } from "./discover.js";
 import { formTool, type ExtractedForm, type JSXElementNode } from "./jsx.js";
 import { ruleDocsUrl } from "./docs-url.js";
@@ -96,7 +96,13 @@ function optionSchema(rule: LintRule): ESLintRule.RuleMetaData["schema"] {
 function locate(tool: ExtractedTool, finding: Finding, resolve: Resolver, allowOutputSchema = true): ESTree.Node {
   if (EXPOSED_TO_RULES.has(finding.ruleId) && tool.exposedToNode) return tool.exposedToNode;
   const resolvedNl = naturalLanguageObject(tool.node, resolve);
-  const nl = resolvedNl && resolvedNl !== DYNAMIC ? resolvedNl : tool.node;
+  if (resolvedNl === INVALID_NL) {
+    const nlProp = findProperty(tool.node, "naturalLanguageProperties");
+    if (nlProp && (toolField(finding, allowOutputSchema) || finding.path || finding.ruleId.startsWith("description-"))) {
+      return nlProp.value as ESTree.Node;
+    }
+  }
+  const nl = resolvedNl && resolvedNl !== DYNAMIC && resolvedNl !== INVALID_NL ? resolvedNl : tool.node;
   // Findings on `title`, `annotations`, and `outputSchema` carry the field as their path.
   const field = toolField(finding, allowOutputSchema);
   if (field) {
@@ -162,8 +168,8 @@ export function makeResolver(sourceCode: SourceCode): Resolver {
  */
 interface FileCache {
   resolve?: Resolver;
-  /** Extracted tools by definition literal, then by the `exposedTo` node of the call that registered it. */
-  tools: Map<ESTree.ObjectExpression, Map<ESTree.Node | undefined, ExtractedTool | undefined>>;
+  /** Extracted tools by settings object, then definition literal, then the `exposedTo` node of the call. */
+  tools: Map<unknown, Map<ESTree.ObjectExpression, Map<ESTree.Node | undefined, ExtractedTool | undefined>>>;
   forms: Map<JSXElementNode, ExtractedForm | undefined>;
   snapshots: Map<ExtractedTool["definition"], PageSnapshot>;
 }
@@ -271,16 +277,18 @@ export function createRule(rule: LintRule): ESLintRule.RuleModule {
         }
         emit(rule.check({ snapshot: snapshotFor(definition), options }), dynamic, locateFinding, true);
       };
+      let toolsForSettings = cache.tools.get(context.settings);
+      if (!toolsForSettings) cache.tools.set(context.settings, (toolsForSettings = new Map()));
       return {
         ...discoverTools(
           context,
           resolve,
-          ({ node, exposedTo, derived }, repeat) => {
+          ({ node, exposedTo, derived, toolManager }, repeat) => {
             // A second registration of a judged literal only brings its own exposedTo.
             if (repeat && !EXPOSED_TO_RULES.has(rule.id)) return;
-            let byExposedTo = cache.tools.get(node);
-            if (!byExposedTo) cache.tools.set(node, (byExposedTo = new Map()));
-            if (!byExposedTo.has(exposedTo.node)) byExposedTo.set(exposedTo.node, toolFromObject(node, exposedTo, resolve, derived));
+            let byExposedTo = toolsForSettings.get(node);
+            if (!byExposedTo) toolsForSettings.set(node, (byExposedTo = new Map()));
+            if (!byExposedTo.has(exposedTo.node)) byExposedTo.set(exposedTo.node, toolFromObject(node, exposedTo, resolve, derived, toolManager));
             const tool = byExposedTo.get(exposedTo.node);
             if (tool) report(tool.definition, tool.dynamic, (finding, allowOutputSchema) => locate(tool, finding, resolve, allowOutputSchema));
           },

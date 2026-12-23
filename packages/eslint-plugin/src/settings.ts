@@ -47,8 +47,9 @@ export interface WebMCPSettings {
   definitions?: DefinitionSiteSetting[];
   /**
    * Also lint object literals shaped like a tool (a literal `name`, `execute`
-   * and `inputSchema`, or typed `ModelContextTool`) wherever they are written,
-   * such as a tool exported from one module and registered in another.
+   * and `inputSchema` or `naturalLanguageProperties`, or typed
+   * `ModelContextTool` / `ToolManagerTool`) wherever they are written, such as
+   * a tool exported from one module and registered in another.
    * Default true.
    */
   toolObjects?: boolean;

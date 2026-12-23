@@ -42,6 +42,12 @@ export interface ToolSnapshot {
   /** Index into PageSnapshot.frames. */
   frame: number;
   source: ToolSource;
+  /**
+   * False when registered via `window.toolManager.registerTool()` without
+   * `naturalLanguageProperties` (document-to-document only; not exposed to
+   * browser agents). Omitted or true for agent-facing tools.
+   */
+  hasNaturalLanguageProperties?: boolean;
   /** Present when the collector could tell whether an execute callback exists. */
   hasExecute?: boolean;
   declarative?: DeclarativeInfo;
