@@ -333,3 +333,27 @@ test("judgeRuns validates tool results against declared outputSchema", () => {
   assert.deepEqual(ids({ x1: 123 }, patterned as never), ["result-output-schema-mismatch"]);
   assert.deepEqual(ids({ y1: "no" }, patterned as never), ["result-output-schema-mismatch"]);
 });
+
+test("judgeRuns handles Tool.execute() top-level null coercion and unserializableResult", () => {
+  const base = { tool: "t", kind: "valid-minimal" as const, label: "x", args: {}, ok: true, durationMs: 5 };
+  const [topNull] = judgeRuns([{ ...base, result: null }]).findings;
+  assert.equal(topNull.ruleId, "result-contains-null");
+  assert.match(topNull.message, /null at \//);
+  assert.match(topNull.help ?? "", /Tool\.execute\(\) also coerces an undefined return value to null/);
+
+  const [nestedNull] = judgeRuns([{ ...base, result: { a: null } }]).findings;
+  assert.equal(nestedNull.ruleId, "result-contains-null");
+  assert.match(nestedNull.help ?? "", /Omit the key/);
+
+  const [opErr] = judgeRuns([{ ...base, ok: false, error: "Could not serialize result", errorName: "OperationError", unserializableResult: true }]).findings;
+  assert.equal(opErr.ruleId, "result-not-serializable");
+  assert.match(opErr.message, /Could not serialize result/);
+
+  // A bare OperationError without unserializableResult (e.g. Chrome 158 executeTool() or WebCrypto) is a regular tool error.
+  const [legacyOpErr] = judgeRuns([{ ...base, ok: false, error: "Tool execution failed.", errorName: "OperationError" }]).findings;
+  assert.equal(legacyOpErr.ruleId, "result-error-on-valid-input");
+
+  const [execErr] = judgeRuns([{ ...base, ok: false, error: "Out of stock", errorName: "ToolExecutionError", errorCause: { code: "OUT_OF_STOCK" } }]).findings;
+  assert.equal(execErr.ruleId, "result-error-on-valid-input");
+  assert.match(execErr.message, /Out of stock/);
+});

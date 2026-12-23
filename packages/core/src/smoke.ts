@@ -16,6 +16,15 @@ export interface SmokeRun {
   ok: boolean;
   result?: unknown;
   error?: string;
+  /** Exception name when the call rejected (for example `ToolExecutionError` or `OperationError`). */
+  errorName?: string;
+  /** JSON-safe copy of the rejection's `cause`, when present. */
+  errorCause?: unknown;
+  /**
+   * Set when `Tool#execute()` rejected with `OperationError` in a build with `ToolExecutionError`,
+   * which uniquely indicates the return value could not be JSON-serialized.
+   */
+  unserializableResult?: boolean;
   durationMs: number;
   /**
    * The tool's annotations as they stood when the run happened. Supplied by
@@ -260,7 +269,18 @@ export function judgeRun(run: SmokeRun, budgets: SmokeBudgets = {}): Finding[] {
   }
 
   if (!run.ok) {
-    out.push(make("result-error-on-valid-input", run, `${where} failed: ${run.error ?? "unknown error"}.`, `Input was ${JSON.stringify(run.args)}.`));
+    if (run.unserializableResult) {
+      out.push(
+        make(
+          "result-not-serializable",
+          run,
+          `${where} returned a value that could not be serialized: ${run.error || "OperationError"}.`,
+          `Return a JSON-serializable value (no circular references, BigInt, or functions). Input was ${JSON.stringify(run.args)}.`,
+        ),
+      );
+      return out;
+    }
+    out.push(make("result-error-on-valid-input", run, `${where} failed: ${run.error || "unknown error"}.`, `Input was ${JSON.stringify(run.args)}.`));
     return out;
   }
 
@@ -311,7 +331,9 @@ export function judgeRun(run: SmokeRun, budgets: SmokeBudgets = {}): Finding[] {
         "result-contains-null",
         run,
         `${where} returned null at ${nullPaths.slice(0, 5).join(", ")}${nullPaths.length > 5 ? ", ..." : ""}.`,
-        "Omit the key or use an empty string, zero, or false instead.",
+        run.result === null
+          ? "Return an object so the agent gets a confirmation; Tool.execute() also coerces an undefined return value to null."
+          : "Omit the key or use an empty string, zero, or false instead.",
       ),
     );
 

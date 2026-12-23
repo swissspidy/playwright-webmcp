@@ -18,7 +18,8 @@ export function executeToolInPage(
       const mc = document.modelContext!;
       const tools = await (listOptions ? mc.getTools(listOptions) : mc.getTools());
       const tool = tools.find((t) => t.name === toolName)!;
-      return mc.executeTool(tool, toolArgs);
+      const exec = (tool as unknown as { execute?: (input?: Record<string, unknown>) => Promise<unknown> }).execute;
+      return typeof exec === "function" ? exec.call(tool, toolArgs) : mc.executeTool(tool, toolArgs);
     },
     [name, args, getToolsOptions] as const,
   );

@@ -16,13 +16,12 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
   const w = window as unknown as Record<string, any>;
   const mc = d.modelContext ?? null;
   const tm = w.toolManager ?? null;
-  const getTools: (() => Promise<any[]>) | null =
-    typeof w.getTools === "function" ? () => w.getTools() : mc && typeof mc.getTools === "function" ? () => mc.getTools() : null;
+  const getTools: (() => Promise<any[]>) | null = mc && typeof mc.getTools === "function" ? () => mc.getTools() : null;
   const frame: FrameCollectResult["frame"] = {
     url: location.href,
     origin: location.origin,
     isTop: window === window.top,
-    api: (mc || tm || getTools ? "native" : "none") as FrameSnapshot["api"],
+    api: (mc || tm ? "native" : "none") as FrameSnapshot["api"],
   };
 
   const declarativeForms: Array<ReturnType<typeof describeForm>> = [];

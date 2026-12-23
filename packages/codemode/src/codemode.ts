@@ -112,9 +112,10 @@ function hostError(name: string, message: string, data?: Record<string, unknown>
 }
 
 /** Turn MCP-style results into plain values: structuredContent, or JSON in a single text item. */
-export function unwrapResult(output: unknown): unknown {
+export function unwrapResult(output: unknown, options?: { parsed?: boolean }): unknown {
   let value = output;
   if (typeof value === "string") {
+    if (options?.parsed) return value;
     try {
       value = JSON.parse(value);
     } catch {
@@ -511,7 +512,7 @@ export class CodeMode {
       }
       switch (outcome.status) {
         case "completed": {
-          const result = this.options.unwrapResults === false ? outcome.output : unwrapResult(outcome.output);
+          const result = this.options.unwrapResults === false ? outcome.output : unwrapResult(outcome.output, { parsed: outcome.parsed });
           finish({ outcome: "completed", result });
           return result;
         }
@@ -522,7 +523,7 @@ export class CodeMode {
               ? { navigated: true, url: outcome.url }
               : this.options.unwrapResults === false
                 ? outcome.output
-                : unwrapResult(outcome.output);
+                : unwrapResult(outcome.output, { parsed: outcome.parsed });
           finish({ outcome: "navigated", result });
           return result;
         }

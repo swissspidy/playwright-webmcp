@@ -528,12 +528,22 @@ export class ChromeTabSource implements ToolSource {
         this.forget(String(message.id));
         const navigated = p.generation !== this.generation;
         if (message.ok) {
-          p.resolve(navigated ? { status: "navigated", url: this.currentUrl, output: message.output } : { status: "completed", output: message.output });
+          const parsed = message.parsed ? { parsed: true } : {};
+          p.resolve(
+            navigated
+              ? { status: "navigated", url: this.currentUrl, output: message.output, ...parsed }
+              : { status: "completed", output: message.output, ...parsed },
+          );
         } else if (message.canceled) {
           p.resolve(navigated ? { status: "navigated", url: this.currentUrl } : { status: "canceled" });
         } else {
           if (message.stale && !navigated) this.replaceStale(p.tool);
-          p.resolve({ status: "error", error: String(message.error ?? "Tool failed"), ...(message.stale ? { stale: true } : {}) });
+          p.resolve({
+            status: "error",
+            error: String(message.error ?? "Tool failed"),
+            ...(message.stale ? { stale: true } : {}),
+            ...(typeof message.errorName === "string" && message.errorName ? { errorName: message.errorName } : {}),
+          });
         }
         break;
       }

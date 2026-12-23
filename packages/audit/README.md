@@ -31,8 +31,10 @@ Usage: webmcp-audit <url> [options]
                         invalid values) and judge what comes back. Only tools annotated
                         read-only (readOnlyHint) are called unless --all-tools is given;
                         the report lists every input that ran.
-  --all-tools           With --smoke: also call tools that are not annotated read-only.
-                        These may have side effects (adding to a cart, sending mail).
+  --all-tools           With --smoke: also call agent-facing tools that are not annotated
+                        read-only. These may have side effects (adding to a cart, sending
+                        mail). Document-only tools (without naturalLanguageProperties) are
+                        still skipped unless explicitly selected via smokeOptions.tools.
   --ignore-request <glob>
                         With --smoke: a URL glob for requests the page sends on its own,
                         such as analytics, so result-writes does not blame them on a
@@ -78,7 +80,7 @@ Nothing is invented: every input comes from the tool's own `inputSchema`. For ea
 
 and executes them through the page's `modelContext`, then judges the results (errors on valid input, `null` in results, unserializable or oversized results, slow tools, invalid input accepted silently, instruction-like text in results). The Markdown report has one table row per input with its arguments and outcome, so you can see exactly what was called.
 
-Because these are real executions, only tools that declare `annotations: { readOnlyHint: true }` are called by default. A page with no read-only tools reports zero runs and says so; `--all-tools` calls everything, which on a shop means adding to carts and submitting forms, so use it against staging. The audit takes the hint at its word, and it can only report a wrong one after the call: a read-only tool that sent a POST, PUT, PATCH or DELETE while it ran is reported as `result-writes` (error) when the request went to the audited origin, and as `result-writes-cross-origin` (warning) when it went elsewhere, but either way the request has already reached the site. Add a backend on another host with `--first-party-origin https://api.shop.example` so writes to it are errors too. Requests the page sends on its own while a tool runs, such as first-party analytics beacons, are blamed on the tool as well; `--ignore-request "https://shop.example/api/track"` leaves them out. Both flags are repeatable. Run `toPassSmoke()` from `@swissspidy/playwright-webmcp` in your test suite to catch a mislabeled tool before the audit ever calls it.
+Because these are real executions, only agent-facing tools that declare `annotations: { readOnlyHint: true }` are called by default. A page with no read-only tools reports zero runs and says so; `--all-tools` calls every agent-facing tool (document-only tools registered without `naturalLanguageProperties` remain skipped unless explicitly selected via `smokeOptions.tools`), which on a shop means adding to carts and submitting forms, so use it against staging. The audit takes the hint at its word, and it can only report a wrong one after the call: a read-only tool that sent a POST, PUT, PATCH or DELETE while it ran is reported as `result-writes` (error) when the request went to the audited origin, and as `result-writes-cross-origin` (warning) when it went elsewhere, but either way the request has already reached the site. Add a backend on another host with `--first-party-origin https://api.shop.example` so writes to it are errors too. Requests the page sends on its own while a tool runs, such as first-party analytics beacons, are blamed on the tool as well; `--ignore-request "https://shop.example/api/track"` leaves them out. Both flags are repeatable. Run `toPassSmoke()` from `@swissspidy/playwright-webmcp` in your test suite to catch a mislabeled tool before the audit ever calls it.
 
 ## On CI
 

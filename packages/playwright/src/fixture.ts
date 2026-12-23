@@ -34,7 +34,7 @@ import { inPage } from "./page-api.js";
 import { PromptApiHarness } from "./prompt-api.js";
 import { canonicalJson, decodeCdpOutput } from "./protocol.js";
 import { RECORDER_SOURCE, WAIT_TRACKER_SOURCE } from "./recorder.js";
-import { runSmoke, watchPage, type SmokeOptions } from "./smoke.js";
+import { runSmoke, safeString, serializeErrorCause, watchPage, type SmokeOptions, type SmokeRunReport } from "./smoke.js";
 import { collectInFrame, collectSnapshot } from "./snapshot.js";
 
 export interface WebMCPOptions {
@@ -99,7 +99,7 @@ export class WebMCP {
   private installed = false;
   private cdpSession: CDPSession | undefined;
   private readonly observations = new ObservationStore();
-  private readonly mocks = new Map<string, (args: Record<string, unknown>) => unknown | Promise<unknown>>();
+  private readonly mocks = new Map<string, { impl: (args: Record<string, unknown>) => unknown | Promise<unknown>; frame: Frame }>();
   private lastSnapshot: PageSnapshot | undefined;
   /** Abort controllers of fixture calls in flight, by tool name, so cancel() can reach them. */
   private readonly inFlight = new Map<string, Set<AbortController>>();
@@ -128,15 +128,53 @@ export class WebMCP {
       await this.page.exposeBinding("__webmcpReport", (source, json: string) => {
         this.observations.handlePageReport(source.frame, json);
       });
-      await this.page.exposeBinding("__webmcpMock", async (_source, json: string) => {
-        const { name, args } = JSON.parse(json) as { name: string; args: Record<string, unknown> };
-        const impl = this.mocks.get(name);
-        if (!impl) return JSON.stringify({ ok: false, error: `No mock installed for ${name}` });
+      await this.page.exposeBinding("__webmcpMock", async (source, json: string) => {
+        let name: unknown;
+        let args: Record<string, unknown> | undefined;
         try {
-          const result = await impl(args ?? {});
+          const parsed = JSON.parse(json) as { name?: unknown; args?: Record<string, unknown> };
+          name = parsed?.name;
+          args = parsed?.args;
+        } catch {
+          return JSON.stringify({ ok: false, error: "Invalid mock payload" });
+        }
+        if (typeof name !== "string") return JSON.stringify({ ok: false, error: "Invalid mock payload" });
+        const entry = this.mocks.get(name);
+        if (!entry || entry.frame !== source.frame) return JSON.stringify({ ok: false, error: `No mock installed for ${name}` });
+        try {
+          const result = await entry.impl(args ?? {});
           return JSON.stringify(result === undefined ? { ok: true, undefined: true } : { ok: true, value: result });
         } catch (err) {
-          return JSON.stringify({ ok: false, error: String((err as Error)?.message ?? err) });
+          const e = err && typeof err === "object" ? (err as { name?: unknown; message?: unknown; cause?: unknown }) : undefined;
+          let errorName: string | undefined;
+          try {
+            if (typeof e?.name === "string" && e.name && e.name !== "Error") errorName = e.name;
+          } catch {}
+          let errorMessage: string | undefined;
+          try {
+            if (typeof e?.message === "string") errorMessage = e.message;
+          } catch {}
+          const error = errorMessage !== undefined ? errorMessage : safeString(err);
+          const payload: Record<string, unknown> = { ok: false, error };
+          if (errorName) payload.errorName = errorName;
+          if (e) {
+            let hasCause = false;
+            let rawCause: unknown;
+            let unreadableCause = false;
+            try {
+              if ("cause" in e) {
+                rawCause = e.cause;
+                hasCause = rawCause !== undefined;
+              }
+            } catch {
+              hasCause = true;
+              unreadableCause = true;
+            }
+            if (hasCause) {
+              payload.errorCause = unreadableCause ? "[Unreadable cause]" : serializeErrorCause(rawCause);
+            }
+          }
+          return JSON.stringify(payload);
         }
       });
       await this.page.addInitScript(RECORDER_SOURCE);
@@ -176,7 +214,7 @@ export class WebMCP {
    * Execute generated inputs against tools and judge the results. Without
    * `tools` or `all`, only tools annotated read-only are exercised.
    */
-  async smoke(options: SmokeOptions = {}): Promise<SmokeReport & { skipped: string[]; noInputs?: string[]; excludedByTools?: string[] }> {
+  async smoke(options: SmokeOptions = {}): Promise<SmokeRunReport> {
     const tools = await this.tools();
     const callOptions = options.callTimeoutMs !== undefined ? { callTimeoutMs: options.callTimeoutMs } : undefined;
     const report = await runSmoke(tools, (name, args) => this.call(name, args, callOptions), options, watchPage(this.page));
@@ -226,9 +264,11 @@ export class WebMCP {
             }
           : () => implementation.result;
     const prev = this.mocks.get(name);
-    this.mocks.set(name, impl);
+    let entry: { impl: (args: Record<string, unknown>) => unknown | Promise<unknown>; frame: Frame } | undefined;
     try {
       const owner = knownOwner ?? (await this.ownerFrame(name));
+      entry = { impl, frame: owner };
+      this.mocks.set(name, entry);
       try {
         await owner.evaluate((toolName) => (window as unknown as Record<string, any>).__webmcpInstallMock(toolName), name);
       } catch (err) {
@@ -236,10 +276,12 @@ export class WebMCP {
         // Cached owner frame may have navigated or detached while an earlier mock installed; re-resolve once.
         const freshOwner = await this.ownerFrame(name);
         if (freshOwner === owner) throw err;
+        entry = { impl, frame: freshOwner };
+        this.mocks.set(name, entry);
         await freshOwner.evaluate((toolName) => (window as unknown as Record<string, any>).__webmcpInstallMock(toolName), name);
       }
     } catch (err) {
-      if (this.mocks.get(name) === impl) {
+      if (entry && this.mocks.get(name) === entry) {
         if (prev === undefined) this.mocks.delete(name);
         else this.mocks.set(name, prev);
       }
@@ -289,7 +331,11 @@ export class WebMCP {
           const key = canonicalJson(args ?? {});
           const hit = entries.find((e) => e.key === key)?.call ?? (options.strict ? undefined : entries[0].call);
           if (!hit) throw new Error(`No recording of ${name} for arguments ${key}`);
-          if (hit.error) throw new Error(hit.error);
+          if (hit.error !== undefined) {
+            const err = new Error(hit.error, hit.errorCause !== undefined ? { cause: hit.errorCause } : undefined);
+            if (hit.errorName) err.name = hit.errorName;
+            throw err;
+          }
           return hit.result;
         },
         owners.get(name),
@@ -632,12 +678,28 @@ export class WebMCP {
       startedAt,
       durationMs: Date.now() - startedAt,
       via,
-      ...(outcome.ok ? { result: outcome.result } : { error: outcome.error }),
-      ...(!outcome.ok && outcome.canceled ? { canceled: true } : {}),
+      ...(outcome.ok
+        ? { result: outcome.result }
+        : {
+            error: outcome.error,
+            ...(outcome.errorName ? { errorName: outcome.errorName } : {}),
+            ...(outcome.errorCause !== undefined ? { errorCause: outcome.errorCause } : {}),
+            ...(outcome.canceled ? { canceled: true } : {}),
+          }),
     };
     this.observations.recordObserved(entry, true);
     if (!outcome.ok && outcome.canceled) throw new ToolCanceledError(`Tool "${name}" was canceled: ${outcome.error}`);
-    if (!outcome.ok) throw new Error(`Tool "${name}" failed: ${outcome.error}`);
+    if (!outcome.ok) {
+      const err = new Error(
+        `Tool "${name}" failed: ${outcome.error}`,
+        outcome.errorCause !== undefined ? { cause: outcome.errorCause } : undefined,
+      ) as Error & {
+        unserializableResult?: boolean;
+      };
+      if (outcome.errorName) err.name = outcome.errorName;
+      if (outcome.unserializableResult) err.unserializableResult = true;
+      throw err;
+    }
     return outcome.result as T;
   }
 

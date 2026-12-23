@@ -21,8 +21,10 @@ Options:
                         invalid values) and judge what comes back. Only tools annotated
                         read-only (readOnlyHint) are called unless --all-tools is given;
                         the report lists every input that ran.
-  --all-tools           With --smoke: also call tools that are not annotated read-only.
-                        These may have side effects (adding to a cart, sending mail).
+  --all-tools           With --smoke: also call agent-facing tools that are not annotated
+                        read-only. These may have side effects (adding to a cart, sending
+                        mail). Document-only tools (without naturalLanguageProperties) are
+                        still skipped unless explicitly selected via smokeOptions.tools.
   --ignore-request <glob>
                         With --smoke: a URL glob for requests the page sends on its own,
                         such as analytics, so result-writes does not blame them on a

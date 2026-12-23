@@ -2,7 +2,7 @@
  * Crawl a site with Playwright and audit every page's WebMCP surface.
  */
 import { chromium, type Browser, type BrowserContext, type Page } from "@playwright/test";
-import { DEFAULT_OPTIONS, WebMCP, runSmoke, watchPage, type SmokeOptions } from "@swissspidy/playwright-webmcp";
+import { DEFAULT_OPTIONS, WebMCP, runSmoke, watchPage, type SmokeOptions, type SmokeRunReport } from "@swissspidy/playwright-webmcp";
 import {
   formatChanges,
   formatFindings,
@@ -15,7 +15,6 @@ import {
   type LintOptions,
   type LintResult,
   type PageSnapshot,
-  type SmokeReport,
   type ToolContract,
 } from "@swissspidy/webmcp-lint";
 
@@ -59,7 +58,7 @@ export interface PageAudit {
   snapshot?: PageSnapshot;
   contract?: ToolContract;
   lint?: LintResult;
-  smoke?: SmokeReport & { skipped: string[]; noInputs?: string[]; excludedByTools?: string[] };
+  smoke?: SmokeRunReport;
   api?: "native" | "none";
   cdp?: boolean;
 }
@@ -438,25 +437,40 @@ export function renderMarkdown(report: AuditReport): string {
       if (!p.smoke.runs.length && p.smoke.skipped.length) {
         const noInputs = new Set(p.smoke.noInputs ?? []);
         const excludedByTools = new Set(p.smoke.excludedByTools ?? []);
+        const documentOnly = new Set(p.smoke.documentOnly ?? []);
+        for (const t of p.contract?.tools ?? []) {
+          if (t.hasNaturalLanguageProperties === false && !noInputs.has(t.name) && !excludedByTools.has(t.name)) documentOnly.add(t.name);
+        }
         const readOnlyTools = new Set(
           (p.contract?.tools ?? []).filter((t) => t.annotations?.readOnlyHint === true || t.annotations?.readOnly === true).map((t) => t.name),
         );
         const selectionSkipped = p.smoke.skipped.filter((name) => !noInputs.has(name));
-        const hasExcludedByFilter = excludedByTools.size > 0 || selectionSkipped.some((name) => readOnlyTools.has(name));
+        const nonDocSkipped = selectionSkipped.filter((name) => !documentOnly.has(name));
+        const hasDocumentOnlySkipped = selectionSkipped.some((name) => documentOnly.has(name));
+        const onlyDocumentOnly = selectionSkipped.length > 0 && nonDocSkipped.length === 0;
+        const hasExcludedByFilter = excludedByTools.size > 0 || nonDocSkipped.some((name) => readOnlyTools.has(name));
         if (noInputs.size && !selectionSkipped.length) {
           lines.push("No generated inputs matched the selected smoke kinds for the selected tool(s) on this page.", "");
         } else if (!noInputs.size) {
           lines.push(
-            hasExcludedByFilter
-              ? "No tool matched the configured smoke selection (`smokeOptions.tools`), so none was called."
-              : "No tool on this page is annotated read-only (`readOnlyHint`), so none was called. Annotate the tools that are safe to call, or pass `--all-tools` (`smokeOptions: { all: true }`) to call every tool.",
+            onlyDocumentOnly
+              ? "Every tool on this page is document-only (registered without `naturalLanguageProperties`), so smoke skipped them. Pass `smokeOptions.tools` to invoke document-only tools explicitly."
+              : hasExcludedByFilter
+                ? "No tool matched the configured smoke selection (`smokeOptions.tools`), so none was called."
+                : hasDocumentOnlySkipped
+                  ? "No agent-facing tool on this page is annotated read-only (`readOnlyHint`), so none was called. Annotate safe agent-facing tools or pass `--all-tools` (`smokeOptions: { all: true }`) to call all agent-facing tools; document-only tools (registered without `naturalLanguageProperties`) remain excluded unless explicitly selected via `smokeOptions.tools`."
+                  : "No tool on this page is annotated read-only (`readOnlyHint`), so none was called. Annotate the tools that are safe to call, or pass `--all-tools` (`smokeOptions: { all: true }`) to call every tool.",
             "",
           );
         } else {
           lines.push(
-            hasExcludedByFilter
-              ? `No generated inputs matched the selected smoke kinds for ${[...noInputs].map((t) => `\`${t}\``).join(", ")}; other tool(s) were excluded by \`smokeOptions.tools\`.`
-              : `No generated inputs matched the selected smoke kinds for ${[...noInputs].map((t) => `\`${t}\``).join(", ")}. Other tool(s) on this page are not annotated read-only (\`readOnlyHint\`); annotate safe tools or pass \`--all-tools\` (\`smokeOptions: { all: true }\`) to call them.`,
+            onlyDocumentOnly
+              ? `No generated inputs matched the selected smoke kinds for ${[...noInputs].map((t) => `\`${t}\``).join(", ")}; other tool(s) on this page are document-only (registered without \`naturalLanguageProperties\`).`
+              : hasExcludedByFilter
+                ? `No generated inputs matched the selected smoke kinds for ${[...noInputs].map((t) => `\`${t}\``).join(", ")}; other tool(s) were excluded by \`smokeOptions.tools\`.`
+                : hasDocumentOnlySkipped
+                  ? `No generated inputs matched the selected smoke kinds for ${[...noInputs].map((t) => `\`${t}\``).join(", ")}. Other agent-facing tool(s) are not annotated read-only (\`readOnlyHint\`)—annotate safe tools or pass \`--all-tools\` (\`smokeOptions: { all: true }\`) to call all agent-facing tools—and document-only tool(s) remain excluded unless explicitly selected via \`smokeOptions.tools\`.`
+                  : `No generated inputs matched the selected smoke kinds for ${[...noInputs].map((t) => `\`${t}\``).join(", ")}. Other tool(s) on this page are not annotated read-only (\`readOnlyHint\`); annotate safe tools or pass \`--all-tools\` (\`smokeOptions: { all: true }\`) to call them.`,
             "",
           );
         }

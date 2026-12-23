@@ -288,3 +288,37 @@ test("collectFrame marks empty ToolManager tools as document-only (hasNaturalLan
   const withoutTm = await run(false, [bare]);
   assert.equal(withoutTm.tools[0].hasNaturalLanguageProperties, undefined);
 });
+
+test("collectFrame ignores an unrelated window.getTools global", async () => {
+  let called = false;
+  const win: Record<string, unknown> = {
+    getTools: async () => {
+      called = true;
+      return [{ name: "page_global_tool", description: "Not WebMCP." }];
+    },
+  };
+  win.top = win;
+  const run = async (modelContext?: unknown): Promise<FrameCollectResult> => {
+    const fn = runInNewContext(`(${collectFrame.toString()})`, {
+      window: win,
+      location: { href: "https://shop.test/", origin: "https://shop.test" },
+      document: { modelContext, querySelectorAll: () => [] },
+      setTimeout,
+      clearTimeout,
+    }) as typeof collectFrame;
+    return await fn();
+  };
+
+  const withoutApi = await run(undefined);
+  assert.equal(withoutApi.frame.api, "none");
+  assert.equal(withoutApi.tools.length, 0);
+  assert.equal(called, false);
+
+  const withApi = await run({ getTools: async () => [{ name: "real_tool", description: "Real WebMCP tool." }] });
+  assert.equal(withApi.frame.api, "native");
+  assert.deepEqual(
+    Array.from(withApi.tools, (t) => t.name),
+    ["real_tool"],
+  );
+  assert.equal(called, false);
+});
