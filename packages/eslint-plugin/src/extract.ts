@@ -147,12 +147,12 @@ export function nodeAtPath(obj: ESTree.ObjectExpression, path: string, resolve: 
   return current;
 }
 
-const NL_FIELDS = ["title", "description", "inputSchema", "outputSchema", "annotations"] as const;
+export const NL_FIELDS = ["title", "description", "inputSchema", "outputSchema", "annotations"] as const;
 const TOOL_FIELDS = ["name", ...NL_FIELDS] as const;
 
 /**
  * The `naturalLanguageProperties` object literal on a `ToolManagerTool`:
- * - `undefined` when the property is absent (flat `ModelContextTool` shape),
+ * - `undefined` when the property is absent or literally `undefined`,
  * - `DYNAMIC` when the property is present but cannot be resolved to an object literal,
  * - the `ObjectExpression` when statically known.
  */
@@ -161,6 +161,7 @@ export function naturalLanguageObject(obj: ESTree.ObjectExpression, resolve: Res
   if (!prop) return undefined;
   if (prop.method || prop.kind !== "init") return DYNAMIC;
   const n = unwrap(resolve(prop.value as Node));
+  if (n.type === "Identifier" && n.name === "undefined") return undefined;
   return n.type === "ObjectExpression" ? n : DYNAMIC;
 }
 
@@ -175,10 +176,18 @@ export interface ToolObject {
   exposedTo: ExposedTo;
   /** Fields the framework fills in at this site; findings about them are dropped like those about computed fields. */
   derived?: string[];
+  /** True when registered exclusively through `window.toolManager.registerTool()` or typed as `ToolManagerTool`. */
+  toolManager?: boolean;
 }
 
 /** Reads one definition literal into data the lint rules can judge; undefined when its name is not static. */
-export function toolFromObject(obj: ESTree.ObjectExpression, exposedTo: ExposedTo, resolve: Resolver, derived: string[] = []): ExtractedTool | undefined {
+export function toolFromObject(
+  obj: ESTree.ObjectExpression,
+  exposedTo: ExposedTo,
+  resolve: Resolver,
+  derived: string[] = [],
+  toolManager = false,
+): ExtractedTool | undefined {
   const definition: ToolDefinitionLike = Object.assign(Object.create(null), { name: "" });
   const record = definition as Record<string, unknown>;
   const dynamic = new Set<string>();
@@ -221,6 +230,11 @@ export function toolFromObject(obj: ESTree.ObjectExpression, exposedTo: ExposedT
     readProps(obj, ["name"], true);
     if (nl === DYNAMIC) markNestedDynamic();
     else readProps(nl, NL_FIELDS, false);
+  } else if (toolManager) {
+    // ToolManagerTool without naturalLanguageProperties is document-to-document only;
+    // WebIDL ignores flat NL fields (flagged separately by no-flat-tool-properties).
+    readProps(obj, ["name"], true);
+    definition.hasNaturalLanguageProperties = false;
   } else {
     readProps(obj, TOOL_FIELDS, true);
   }

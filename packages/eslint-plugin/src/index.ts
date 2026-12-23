@@ -16,14 +16,14 @@ import type { ESLint, Linter, Rule as ESLintRule } from "eslint";
 
 import { builtinRules, type Rule as LintRule } from "@swissspidy/webmcp-lint";
 import { noInterpolatedText } from "./interpolation.js";
-import { validEventName } from "./api-usage.js";
+import { noFlatToolProperties, noLegacyApi, validEventName } from "./api-usage.js";
 import { navigationConsequential } from "./navigation.js";
 import { consequentialAbortSignal } from "./abort-signal.js";
 import { createRule } from "./rule.js";
 
 export { createRule } from "./rule.js";
 export { noInterpolatedText, interpolationOf } from "./interpolation.js";
-export { validEventName } from "./api-usage.js";
+export { noFlatToolProperties, noLegacyApi, validEventName } from "./api-usage.js";
 export { navigationConsequential } from "./navigation.js";
 export { consequentialAbortSignal } from "./abort-signal.js";
 export { toolsFromCall, toolObjectsFromCall, staticValue, DYNAMIC, type ExtractedTool, type ToolObject, type Resolver } from "./extract.js";
@@ -60,6 +60,8 @@ const sourceOnlyRules: Record<string, { rule: ESLintRule.RuleModule; recommended
   // Interpolation is not by itself a bug; it is a question about provenance.
   "no-interpolated-text": { rule: noInterpolatedText, recommended: "warn" },
   "valid-event-name": { rule: validEventName, recommended: "error" },
+  "no-legacy-api": { rule: noLegacyApi, recommended: "error" },
+  "no-flat-tool-properties": { rule: noFlatToolProperties, recommended: "error" },
   // Detection is a heuristic over the source, and false is a legitimate answer: a warning.
   "navigation-consequential": { rule: navigationConsequential, recommended: "warn" },
   // Whether a cancel can arrive mid-call is read from the source, and the side effect may sit behind a helper: a warning.

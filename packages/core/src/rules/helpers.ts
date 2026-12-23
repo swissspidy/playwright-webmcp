@@ -12,6 +12,11 @@ export function forEachTool(ctx: RuleContext, fn: (tool: ToolSnapshot) => Findin
   return ctx.snapshot.tools.flatMap(fn);
 }
 
+/** True unless the tool was registered without `naturalLanguageProperties` (document-to-document only). */
+export function isAgentTool(tool: ToolSnapshot): boolean {
+  return tool.hasNaturalLanguageProperties !== false;
+}
+
 export function opt<T>(ctx: RuleContext, key: string, fallback: T): T {
   const v = ctx.options[key];
   return (v === undefined ? fallback : v) as T;

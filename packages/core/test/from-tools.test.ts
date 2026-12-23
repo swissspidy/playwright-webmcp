@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { runInNewContext } from "node:vm";
 import { lintTools, snapshotFromFrames, snapshotFromTools, toSnapshot } from "../src/from-tools.js";
 import { lint } from "../src/lint.js";
 import { builtinRules } from "../src/rules/index.js";
-import type { FrameCollectResult } from "../src/collect.js";
+import { collectFrame, type FrameCollectResult } from "../src/collect.js";
 
 const good = {
   name: "search_products",
@@ -99,4 +100,133 @@ test("a malformed inputSchema is kept so schema-shape can report it", () => {
   assert.equal(snapshot.tools[0].inputSchema as unknown, "not a schema");
   const result = lintTools([{ name: "ok_tool", description: "A description that is long enough.", inputSchema: "not a schema" as never }], { scope: "tool" });
   assert.ok(result.findings.some((f) => f.ruleId === "schema-shape" && f.message.includes("not an object")));
+});
+
+test("snapshotFromTools and lintTools unwrap ToolManagerTool naturalLanguageProperties exclusively", () => {
+  const tmTool = {
+    name: "search_products",
+    // Flat fields are ignored once naturalLanguageProperties is present.
+    title: "Ignored title",
+    description: "Ignored flat description that should never be read.",
+    annotations: { destructiveHint: true },
+    naturalLanguageProperties: {
+      title: "Search products",
+      description: "Search the product catalogue by keyword and return matching products.",
+      inputSchema: { type: "object", properties: { query: { type: "string", description: "Keyword to search for" } }, required: ["query"] },
+      outputSchema: { type: "object", properties: { items: { type: "array" } } },
+      annotations: { readOnlyHint: true, consequentialHint: false },
+    },
+    execute: () => ({ items: [] }),
+  };
+  const snap = snapshotFromTools([tmTool]);
+  assert.equal(snap.tools[0].title, "Search products");
+  assert.equal(snap.tools[0].description, tmTool.naturalLanguageProperties.description);
+  assert.deepEqual(snap.tools[0].outputSchema, tmTool.naturalLanguageProperties.outputSchema);
+  assert.deepEqual(snap.tools[0].annotations, { readOnlyHint: true, consequentialHint: false });
+  assert.equal(snap.tools[0].hasNaturalLanguageProperties, undefined);
+  assert.equal(lintTools([tmTool], { rules: { "annotations-explicit": true, "tool-title-missing": true } }).findings.length, 0);
+
+  // Empty or null naturalLanguageProperties is still agent-facing and does not fall back to flat fields.
+  for (const nlp of [{}, null]) {
+    const res = lintTools([{ name: "broken", description: "Ignored flat description.", naturalLanguageProperties: nlp }], { scope: "tool" });
+    assert.ok(res.findings.some((f) => f.ruleId === "description-missing"));
+  }
+
+  // Legacy flat definition without naturalLanguageProperties remains agent-facing.
+  assert.ok(lintTools([{ name: "ok" }], { scope: "tool" }).findings.some((f) => f.ruleId === "description-missing"));
+});
+
+test("document-only (non-nLP) tools skip agent-facing rules while keeping shared checks", () => {
+  const rpc = { name: "sync_state", description: "Ignored flat text.", hasNaturalLanguageProperties: false };
+  const snap = snapshotFromTools([rpc]);
+  assert.equal(snap.tools[0].hasNaturalLanguageProperties, false);
+  assert.equal(snap.tools[0].description, "");
+
+  const clean = lintTools([rpc], { rules: { "tool-title-missing": true, "annotations-explicit": true } });
+  assert.deepEqual(clean.findings, []);
+
+  // Still checks tool name validity, exposedTo, and duplicate names; does not trigger no-tools.
+  const bad = lintTools([
+    { name: "bad name!", hasNaturalLanguageProperties: false, exposedTo: ["http://partner.example"] },
+    { name: "sync_state", hasNaturalLanguageProperties: false },
+    { name: "sync_state", hasNaturalLanguageProperties: false },
+  ]);
+  const ids = new Set(bad.findings.map((f) => f.ruleId));
+  assert.ok(ids.has("tool-name-valid"));
+  assert.ok(ids.has("exposed-to-secure-origins"));
+  assert.ok(ids.has("duplicate-tool-name"));
+  assert.ok(!ids.has("description-missing"));
+  assert.ok(!ids.has("no-tools"));
+
+  // Does not count toward too-many-tools.
+  const many = Array.from({ length: 25 }, (_, i) => ({ name: `rpc_${i}`, hasNaturalLanguageProperties: false }));
+  assert.ok(!lintTools(many).findings.some((f) => f.ruleId === "too-many-tools"));
+
+  // Does not participate in capability-trifecta (neither as sink nor as source).
+  const trifecta = lintTools([
+    { name: "read_comments", description: "Read user comments posted on the current article.", annotations: { readOnlyHint: true } },
+    { name: "send_email", hasNaturalLanguageProperties: false },
+  ]);
+  assert.ok(!trifecta.findings.some((f) => f.ruleId === "capability-trifecta"));
+
+  // Does not trigger tool-shadowing across frames.
+  const crossFrame = snapshotFromFrames([
+    {
+      frame: { url: "https://shop.test/", origin: "https://shop.test", isTop: true, api: "native" },
+      tools: [
+        {
+          name: "get_order",
+          description: "Fetch the details of an order by its identifier.",
+          inputSchema: null,
+          origin: "https://shop.test",
+          source: "imperative",
+        },
+      ],
+    },
+    {
+      frame: { url: "https://partner.test/", origin: "https://partner.test", isTop: false, api: "native" },
+      tools: [
+        {
+          name: "getOrder",
+          description: "",
+          inputSchema: null,
+          origin: "https://partner.test",
+          source: "imperative",
+          hasNaturalLanguageProperties: false,
+        },
+      ],
+    },
+  ]);
+  assert.ok(!lint(crossFrame).findings.some((f) => f.ruleId === "tool-shadowing"));
+});
+
+test("collectFrame marks empty ToolManager tools as document-only (hasNaturalLanguageProperties: false)", async () => {
+  const run = async (withToolManager: boolean, listed: unknown[]): Promise<FrameCollectResult> => {
+    const win: Record<string, unknown> = {};
+    win.top = win;
+    if (withToolManager) win.toolManager = { registerTool() {} };
+    const ctx = {
+      window: win,
+      location: { href: "https://shop.test/", origin: "https://shop.test" },
+      document: {
+        modelContext: { getTools: async () => listed },
+        querySelectorAll: () => [],
+      },
+      setTimeout,
+      clearTimeout,
+    };
+    const fn = runInNewContext(`(${collectFrame.toString()})`, ctx) as typeof collectFrame;
+    return await fn();
+  };
+
+  const bare = { name: "sync_state", title: "", description: "", inputSchema: null, outputSchema: null, annotations: null };
+  const withSchema = { name: "empty_desc", title: "", description: "", inputSchema: { type: "object" }, outputSchema: null, annotations: null };
+
+  const withTm = await run(true, [bare, withSchema]);
+  assert.equal(withTm.tools[0].hasNaturalLanguageProperties, false);
+  assert.equal(withTm.tools[1].hasNaturalLanguageProperties, undefined);
+
+  // Without window.toolManager, an empty description is a legacy tool missing its description.
+  const withoutTm = await run(false, [bare]);
+  assert.equal(withoutTm.tools[0].hasNaturalLanguageProperties, undefined);
 });

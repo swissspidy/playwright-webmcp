@@ -13,6 +13,7 @@ export {
   toSnapshot,
   isPageSnapshot,
   isToolsSchema,
+  type NaturalLanguagePropertiesLike,
   type ToolDefinitionLike,
   type LintInput,
   type SnapshotFromToolsOptions,

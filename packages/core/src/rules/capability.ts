@@ -20,7 +20,7 @@
  */
 import { toolHints } from "../annotations.js";
 import type { Finding, ToolSnapshot } from "../types.js";
-import { defineRule, finding, opt } from "./helpers.js";
+import { defineRule, finding, isAgentTool, opt } from "./helpers.js";
 
 /**
  * Names and descriptions that read as "this returns text somebody else wrote".
@@ -68,7 +68,7 @@ export const capabilityTrifecta = defineRule({
     const sinkRe = sinkPattern === EGRESS_SINK.source ? EGRESS_SINK : new RegExp(sinkPattern, "i");
     const maxNamed = opt(ctx, "maxNamed", 3);
     const requireDeclaration = opt(ctx, "requireDeclaration", true);
-    const tools = ctx.snapshot.tools;
+    const tools = ctx.snapshot.tools.filter(isAgentTool);
     if (tools.length < 2) return [];
 
     // Anything not declared read-only can act. An unannotated tool is unknown,

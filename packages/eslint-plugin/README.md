@@ -71,6 +71,8 @@ Source rules judge the code that calls the API. They have no `@swissspidy/webmcp
 | Rule                                | Recommended | Checks                                                                                                                                                   |
 | ----------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `webmcp/valid-event-name`           | error       | Listeners for `tool*` events name `toolchange`, `toolactivated` or `toolcancel`.                                                                         |
+| `webmcp/no-legacy-api`              | error       | Flags removed APIs: `navigator.modelContext`, `provideContext()`, `clearContext()` and `unregisterTool()`.                                               |
+| `webmcp/no-flat-tool-properties`    | error       | Flags top-level `title`, `description`, `inputSchema`, `outputSchema` or `annotations` on a `ToolManagerTool` (ignored by WebIDL).                       |
 | `webmcp/no-interpolated-text`       | warn        | Tool text assembled at runtime from values the author cannot name the source of.                                                                         |
 | `webmcp/navigation-consequential`   | warn        | A tool whose `execute` navigates (`location`, History and Navigation APIs, routers, `navigate()`) declares `consequentialHint` and not `readOnlyHint`.   |
 | `webmcp/consequential-abort-signal` | warn        | A tool that declares `consequentialHint` and waits in its `execute` reads the abort signal it is given (its second parameter), so a canceled call stops. |
@@ -141,7 +143,7 @@ const searchTool = { name: "search", description: "...", inputSchema: {...}, exe
 useWebMCP(searchTool);
 ```
 
-Tools are often defined in one module and registered in another, where no call names them. So an object literal anywhere in the file also counts as a definition when it is shaped like one: a literal string `name`, an `execute` and an `inputSchema`. One written as a `ModelContextTool` counts too (`satisfies ModelContextTool`, `const t: ModelContextTool = {...}`), since `inputSchema` is optional. `name`, `description` and `execute` alone are not enough, because CLI and chat commands look the same. A literal that is both exported and registered in the file is reported once.
+Tools are often defined in one module and registered in another, where no call names them. So an object literal anywhere in the file also counts as a definition when it is shaped like one: a literal string `name`, an `execute` and an `inputSchema` or `naturalLanguageProperties`. One written as a `ModelContextTool` or `ToolManagerTool` counts too (`satisfies ToolManagerTool`, `const t: ModelContextTool = {...}`), since `inputSchema` and `naturalLanguageProperties` are optional. A `ToolManagerTool` without `naturalLanguageProperties` (registered via `window.toolManager.registerTool()` or typed as `ToolManagerTool`) is document-to-document only, so agent-facing rules such as `description-missing`, `tool-title-missing`, `annotations-explicit`, `navigation-consequential` and `consequential-abort-signal` skip it, while `no-flat-tool-properties` flags any stray top-level metadata fields. `name`, `description` and `execute` alone are not enough, because CLI and chat commands look the same. A literal that is both exported and registered in the file is reported once.
 
 ```js
 // tools.js: linted even though registerTool() is called elsewhere
@@ -191,6 +193,8 @@ The rules use only the ESLint rule contract (a `CallExpression` visitor, `contex
     "webmcp/declarative-description": "error",
     "webmcp/declarative-autosubmit-sensitive": "error",
     "webmcp/valid-event-name": "error",
+    "webmcp/no-legacy-api": "error",
+    "webmcp/no-flat-tool-properties": "error",
     "webmcp/no-interpolated-text": "warn",
     "webmcp/navigation-consequential": "warn",
     "webmcp/consequential-abort-signal": "warn",

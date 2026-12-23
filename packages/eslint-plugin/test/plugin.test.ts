@@ -33,7 +33,9 @@ test("exposes every tool-scoped imperative rule and a recommended config", () =>
   assert.ok(!ids.includes("duplicate-tool-name"), "page rules are not exposed");
   assert.ok(ids.includes("declarative-description"), "form rules are exposed for JSX");
   assert.ok(ids.includes("no-interpolated-text"), "source-only rules are exposed too");
-  assert.equal(ids.length, staticRules.length + 4);
+  assert.ok(ids.includes("no-legacy-api"));
+  assert.ok(ids.includes("no-flat-tool-properties"));
+  assert.equal(ids.length, staticRules.length + 6);
   assert.equal(plugin.meta.name, "@swissspidy/eslint-plugin-webmcp");
   assert.match(plugin.meta.version, /^\d+\.\d+\.\d+/);
   assert.equal(plugin.configs.recommended.rules?.["webmcp/tool-name-valid"], "error");
@@ -42,6 +44,8 @@ test("exposes every tool-scoped imperative rule and a recommended config", () =>
   // Interpolation is a question about provenance, not a defect: a warning by default, an error in `all`.
   assert.equal(plugin.configs.recommended.rules?.["webmcp/no-interpolated-text"], "warn");
   assert.equal(plugin.configs.all.rules?.["webmcp/no-interpolated-text"], "error");
+  assert.equal(plugin.configs.recommended.rules?.["webmcp/no-legacy-api"], "error");
+  assert.equal(plugin.configs.recommended.rules?.["webmcp/no-flat-tool-properties"], "error");
 });
 
 test("tool-name-valid", () => {
@@ -1549,6 +1553,137 @@ mc.registerTool({
   },
 });`,
         errors: [{ messageId: "finding" }, { messageId: "finding" }, { messageId: "finding" }],
+      },
+    ],
+  });
+});
+
+test("window.toolManager non-nLP (document-only) tools skip agent-facing rules", () => {
+  const rpc = `window.toolManager.registerTool({ name: "sync_state", execute() {} });`;
+  const rpcUndef = `window.toolManager.registerTool({ name: "sync_state", naturalLanguageProperties: undefined, execute() {} });`;
+  const rpcAlias = `const tm = window.toolManager; tm?.registerTool({ name: "sync_state", execute() {} });`;
+  const rpcFlat = `window.toolManager.registerTool({ name: "sync_state", description: "Ignored.", execute() {} });`;
+
+  tester.run("description-missing", plugin.rules["description-missing"], {
+    valid: [rpc, rpcUndef, rpcAlias, rpcFlat, `export const t = { name: "sync_state", naturalLanguageProperties: undefined, execute() {} };`],
+    invalid: [
+      // Registered on both toolManager and modelContext: modelContext still requires a description.
+      {
+        code: `const t = { name: "sync_state", execute() {} }; window.toolManager.registerTool(t); document.modelContext.registerTool(t);`,
+        errors: 1,
+      },
+      // Non-window .toolManager is not assumed to be WebMCP's ToolManager.
+      { code: `app.toolManager.registerTool({ name: "sync_state", execute() {} });`, errors: 1 },
+    ],
+  });
+  tester.run("tool-title-missing", plugin.rules["tool-title-missing"], { valid: [rpc, rpcUndef], invalid: [] });
+  tester.run("annotations-explicit", plugin.rules["annotations-explicit"], { valid: [rpc, rpcUndef], invalid: [] });
+  tester.run("navigation-consequential", plugin.rules["navigation-consequential"], {
+    valid: [`window.toolManager.registerTool({ name: "go", execute() { location.assign("/next"); } });`],
+    invalid: [],
+  });
+  tester.run("consequential-abort-signal", plugin.rules["consequential-abort-signal"], {
+    valid: [
+      // Flat annotations on ToolManagerTool are ignored by WebIDL (flagged by no-flat-tool-properties).
+      `window.toolManager.registerTool({ name: "buy", annotations: { consequentialHint: true }, async execute() { await fetch("/buy"); } });`,
+    ],
+    invalid: [],
+  });
+  tester.run("no-interpolated-text", plugin.rules["no-interpolated-text"], {
+    valid: [`window.toolManager.registerTool({ name: "rpc", description: \`Ignored \${site}\`, execute() {} });`],
+    invalid: [{ code: `window.toolManager.registerTool({ name: \`rpc_\${site}\`, execute() {} });`, errors: 1 }],
+  });
+  tester.run("tool-name-valid", plugin.rules["tool-name-valid"], {
+    valid: [rpc],
+    invalid: [{ code: `window.toolManager.registerTool({ name: "bad name!", execute() {} });`, errors: 1 }],
+  });
+  tester.run("exposed-to-secure-origins", plugin.rules["exposed-to-secure-origins"], {
+    valid: [`window.toolManager.registerTool({ name: "sync_state", execute() {} }, { exposedTo: ["https://partner.example"] });`],
+    invalid: [{ code: `window.toolManager.registerTool({ name: "sync_state", execute() {} }, { exposedTo: ["http://partner.example"] });`, errors: 1 }],
+  });
+});
+
+test("no-flat-tool-properties", () => {
+  tester.run("no-flat-tool-properties", plugin.rules["no-flat-tool-properties"], {
+    valid: [
+      good,
+      `window.toolManager.registerTool({ name: "sync_state", execute() {} });`,
+      `window.toolManager.registerTool({ name: "sync_state", description: undefined, execute() {} });`,
+      `window.toolManager.registerTool({ name: "search", naturalLanguageProperties: { title: "Search", description: "Search the catalogue.", inputSchema: { type: "object", properties: {} }, outputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } }, execute() {} });`,
+      `app.toolManager.registerTool({ name: "search", description: "Custom API.", execute() {} });`,
+      `function f(window) { window.toolManager.registerTool({ name: "search", description: "Shadowed.", execute() {} }); }`,
+      `window.toolManager.registerTool(externalTool);`,
+    ],
+    invalid: [
+      {
+        code: `window.toolManager.registerTool({ name: "search", description: "Search items.", inputSchema: { type: "object", properties: {} }, execute() {} });`,
+        errors: [
+          { messageId: "flatWithoutNlp", data: { field: "description" }, line: 1, column: 51 },
+          { messageId: "flatWithoutNlp", data: { field: "inputSchema" }, line: 1, column: 81 },
+        ],
+      },
+      {
+        code: `window.toolManager.registerTool({ name: "search", title: "Search", outputSchema: {}, annotations: { readOnlyHint: true }, naturalLanguageProperties: { description: "Search items.", inputSchema: {}, outputSchema: {} }, execute() {} });`,
+        errors: [
+          { messageId: "flatWithNlp", data: { field: "title" } },
+          { messageId: "flatWithNlp", data: { field: "outputSchema" } },
+          { messageId: "flatWithNlp", data: { field: "annotations" } },
+        ],
+      },
+      // Follows const bindings, aliases, and optional chaining; reports once even when registered twice.
+      {
+        code: `const tm = window?.toolManager; const tool = { name: "search", description: "Search items.", execute() {} }; tm?.registerTool(tool); tm?.registerTool(tool);`,
+        errors: [{ messageId: "flatWithoutNlp", data: { field: "description" } }],
+      },
+      // Also flags a shared literal passed to both toolManager and modelContext.
+      {
+        code: `const tool = { name: "search", description: "Search items.", execute() {} }; document.modelContext.registerTool(tool); window.toolManager.registerTool(tool);`,
+        errors: [{ messageId: "flatWithoutNlp", data: { field: "description" } }],
+      },
+      // naturalLanguageProperties: undefined counts as absent.
+      {
+        code: `globalThis.toolManager.registerTool({ name: "search", description: "Search items.", naturalLanguageProperties: undefined, execute() {} });`,
+        errors: [{ messageId: "flatWithoutNlp", data: { field: "description" } }],
+      },
+    ],
+  });
+});
+
+test("no-legacy-api", () => {
+  tester.run("no-legacy-api", plugin.rules["no-legacy-api"], {
+    valid: [
+      `document.modelContext.registerTool(tool, { signal });`,
+      `document.modelContext.executeTool(tool, {});`,
+      `document.modelContext.getTools();`,
+      `document.modelContext.addEventListener("toolactivated", fn);`,
+      `window.toolManager.registerTool(tool, { signal });`,
+      `"modelContext" in document;`,
+      `const { modelContext } = document;`,
+      `navigator.clipboard.writeText("hi");`,
+      `function f(navigator) { return navigator.modelContext; }`,
+      `function f(navigator) { const { modelContext } = navigator; return "modelContext" in navigator ? modelContext : null; }`,
+      `ctx.provideContext({ tools: [] });`,
+      `ctx.clearContext();`,
+      `registry.unregisterTool("search");`,
+      `app.toolManager.unregisterTool("search");`,
+    ],
+    invalid: [
+      { code: `navigator.modelContext.getTools();`, errors: [{ messageId: "navigatorModelContext", line: 1, column: 11 }] },
+      { code: `window.navigator?.modelContext;`, errors: [{ messageId: "navigatorModelContext" }] },
+      { code: `const nav = globalThis.navigator; nav["modelContext"];`, errors: [{ messageId: "navigatorModelContext" }] },
+      { code: `if ("modelContext" in navigator) {}`, errors: [{ messageId: "navigatorModelContext" }] },
+      { code: `const key = "modelContext"; if (key in window.navigator) {}`, errors: [{ messageId: "navigatorModelContext" }] },
+      { code: `const { modelContext } = navigator;`, errors: [{ messageId: "navigatorModelContext" }] },
+      { code: `let mc; ({ modelContext: mc } = navigator);`, errors: [{ messageId: "navigatorModelContext" }] },
+      { code: `document.modelContext.provideContext({ tools: [] });`, errors: [{ messageId: "provideContext", line: 1, column: 23 }] },
+      { code: `document.modelContext.clearContext();`, errors: [{ messageId: "clearContext" }] },
+      { code: `document.modelContext.unregisterTool("search");`, errors: [{ messageId: "unregisterTool" }] },
+      { code: `const mc = document.modelContext; mc?.unregisterTool("search");`, errors: [{ messageId: "unregisterTool" }] },
+      { code: `window.toolManager.unregisterTool("search");`, errors: [{ messageId: "unregisterTool" }] },
+      { code: `const tm = window.toolManager; tm.clearContext();`, errors: [{ messageId: "clearContext" }] },
+      {
+        code: `navigator.modelContext.provideContext({ tools: [] });`,
+        errors: [{ messageId: "navigatorModelContext" }, { messageId: "provideContext" }],
       },
     ],
   });

@@ -341,3 +341,42 @@ mc?.registerTool({
     ],
   );
 });
+
+test("oxlint runs no-legacy-api, no-flat-tool-properties, and non-nLP ToolManagerTool checks on TypeScript", () => {
+  const { status, stdout, stderr } = runOxlint(
+    {
+      "tm.ts": `import type { ToolManagerTool } from "webmcp-types";
+export const rpc = { name: "sync_state", execute() {} } satisfies ToolManagerTool;
+export const flatSatisfies = { name: "search", description: "Search items.", execute() {} } satisfies ToolManagerTool;
+export const flatTyped: ToolManagerTool = { name: "lookup", title: "Lookup", naturalLanguageProperties: { description: "Look up an item by id.", inputSchema: { type: "object", properties: {} }, outputSchema: { type: "object", properties: {} } }, execute() {} };
+window.toolManager.registerTool(flatTyped);
+export const hasLegacy = "modelContext" in navigator;
+const mc = navigator.modelContext;
+mc.provideContext({ tools: [] });
+document.modelContext.unregisterTool("sync_state");
+export function ok(navigator: { modelContext: unknown }) { return navigator.modelContext; }
+`,
+    },
+    {
+      jsPlugins: [{ name: "webmcp", specifier: pluginPath }],
+      rules: {
+        "webmcp/description-missing": "error",
+        "webmcp/no-flat-tool-properties": "error",
+        "webmcp/no-legacy-api": "error",
+      },
+    },
+  );
+  assert.equal(status, 1, stderr);
+  const found = diagnostics(stdout)
+    .map((d) => [d.rule, d.line] as const)
+    .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]));
+  assert.deepEqual(found, [
+    ["webmcp(no-flat-tool-properties)", 3],
+    // flatTyped is both typed and passed to registerTool(), so it is reported once.
+    ["webmcp(no-flat-tool-properties)", 4],
+    ["webmcp(no-legacy-api)", 6],
+    ["webmcp(no-legacy-api)", 7],
+    ["webmcp(no-legacy-api)", 8],
+    ["webmcp(no-legacy-api)", 9],
+  ]);
+});

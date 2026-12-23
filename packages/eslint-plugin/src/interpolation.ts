@@ -161,9 +161,9 @@ export const noInterpolatedText: ESLintRule.RuleModule = {
     };
 
     /** Tool text in an object literal: the three top-level fields plus input/output schema descriptions (nested included). */
-    const checkObject = (obj: ESTree.ObjectExpression, label: (field: string) => string) => {
+    const checkObject = (obj: ESTree.ObjectExpression, label: (field: string) => string, toolManager = false) => {
       const resolvedNl = naturalLanguageObject(obj, resolve);
-      const nl = resolvedNl === DYNAMIC ? undefined : (resolvedNl ?? obj);
+      const nl = resolvedNl === DYNAMIC || (resolvedNl === undefined && toolManager) ? undefined : (resolvedNl ?? obj);
       for (const [field, what] of Object.entries(FIELDS)) {
         if (!fields.has(field)) continue;
         const target = field === "name" ? obj : nl;
@@ -193,11 +193,11 @@ export const noInterpolatedText: ESLintRule.RuleModule = {
     return {
       // Definition objects, not extracted tools: a tool whose name is computed
       // has no definition to lint, and that computation is this rule's subject.
-      ...discoverTools(context, resolve, ({ node: obj }) => {
+      ...discoverTools(context, resolve, ({ node: obj, toolManager }) => {
         const nameProp = findProperty(obj, "name");
         const name = nameProp && nameProp.value.type !== "AssignmentPattern" ? staticValue(nameProp.value as ESTree.Node, resolve) : undefined;
         const named = typeof name === "string" && name ? ` of "${name}"` : "";
-        checkObject(obj, (field) => (field === "name" ? "This tool's name" : `The ${field}${named}`));
+        checkObject(obj, (field) => (field === "name" ? "This tool's name" : `The ${field}${named}`), toolManager);
       }),
       // `<form toolname={...} tooldescription={...}>` and its fields.
       JSXElement(node: unknown) {

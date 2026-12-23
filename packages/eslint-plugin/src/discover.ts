@@ -18,7 +18,18 @@
  */
 import type { Rule as ESLintRule } from "eslint";
 import type * as ESTree from "estree";
-import { TS_WRAPPERS, findProperty, staticValue, toolObjectsFromCall, unwrap, type Resolver, type ToolObject } from "./extract.js";
+import {
+  TS_WRAPPERS,
+  findProperty,
+  memberName,
+  naturalLanguageObject,
+  staticValue,
+  toolObjectsFromCall,
+  unwrap,
+  type Resolver,
+  type ToolObject,
+} from "./extract.js";
+import { receiverKind, unwrapChain } from "./receiver.js";
 import { definitionSites, toolObjectsEnabled } from "./settings.js";
 
 type WithParent = ESTree.Node & { parent?: WithParent };
@@ -67,7 +78,8 @@ export function mutates(identifier: ESTree.Node): boolean {
   return false;
 }
 
-const TOOL_TYPES = new Set(["ModelContextTool", "ToolManagerTool"]);
+type ToolTypeName = "ModelContextTool" | "ToolManagerTool";
+const TOOL_TYPES = new Set<string>(["ModelContextTool", "ToolManagerTool"]);
 
 /** The name of a TypeScript type reference, `ModelContextTool`, `ToolManagerTool`, or `WebMCP.*`. */
 function typeName(annotation: unknown): string | undefined {
@@ -77,20 +89,34 @@ function typeName(annotation: unknown): string | undefined {
 }
 
 /**
- * True when the literal is written as a `ModelContextTool` or `ToolManagerTool`:
+ * The WebMCP tool type when the literal is written as a `ModelContextTool` or `ToolManagerTool`:
  * `x satisfies T`, `x as T`, or `const x: T = ...`, through any other wrappers on the way
  * (`{...} as const satisfies T`, `const x: T = {...} as const`).
  */
-function typedAsTool(obj: ESTree.ObjectExpression): boolean {
+function toolTypeOf(obj: ESTree.ObjectExpression): ToolTypeName | undefined {
   type Wrapper = WithParent & { typeAnnotation?: unknown; init?: unknown; id?: { typeAnnotation?: { typeAnnotation?: unknown } } };
   let node = obj as WithParent;
   let parent = node.parent as Wrapper | undefined;
   while (parent && TS_WRAPPERS.has(parent.type)) {
-    if (TOOL_TYPES.has(typeName(parent.typeAnnotation) ?? "")) return true;
+    const name = typeName(parent.typeAnnotation);
+    if (name && TOOL_TYPES.has(name)) return name as ToolTypeName;
     node = parent;
     parent = node.parent as Wrapper | undefined;
   }
-  return parent?.type === "VariableDeclarator" && parent.init === node && TOOL_TYPES.has(typeName(parent.id?.typeAnnotation?.typeAnnotation) ?? "");
+  if (parent?.type === "VariableDeclarator" && parent.init === node) {
+    const name = typeName(parent.id?.typeAnnotation?.typeAnnotation);
+    if (name && TOOL_TYPES.has(name)) return name as ToolTypeName;
+  }
+  return undefined;
+}
+
+function typedAsTool(obj: ESTree.ObjectExpression): boolean {
+  return toolTypeOf(obj) !== undefined;
+}
+
+/** True when the literal is explicitly typed as `ToolManagerTool` (`satisfies`, `as`, or a variable annotation). */
+export function typedAsToolManagerTool(obj: ESTree.ObjectExpression): boolean {
+  return toolTypeOf(obj) === "ToolManagerTool";
 }
 
 /**
@@ -102,7 +128,7 @@ export function isToolShaped(obj: ESTree.ObjectExpression, resolve: Resolver): b
   if (typedAsTool(obj)) return true;
   const name = findProperty(obj, "name");
   if (!name || typeof staticValue(name.value as ESTree.Node, resolve) !== "string") return false;
-  return !!findProperty(obj, "execute") && (!!findProperty(obj, "inputSchema") || !!findProperty(obj, "naturalLanguageProperties"));
+  return !!findProperty(obj, "execute") && (!!findProperty(obj, "inputSchema") || naturalLanguageObject(obj, resolve) !== undefined);
 }
 
 /**
@@ -155,18 +181,24 @@ function finalizeDiscovery(
     // A field is the framework's only when every site that registers the literal fills it in:
     // `form(model, { experimentalWebMcpTool: t })` and `registerTool(t)` still owe a title.
     const derived = list.map((t) => t.derived ?? []).reduce((a, b) => a.filter((f) => b.includes(f)));
-    const withDerived = (t: ToolObject): ToolObject => {
-      const { derived: _ignored, ...rest } = t;
-      return derived.length ? { ...rest, derived } : rest;
+    // Likewise, a literal registered on both toolManager and modelContext still gets modelContext checks;
+    // no-flat-tool-properties flags the toolManager call separately.
+    const toolManager = list.every((t) => t.toolManager === true);
+    const withShared = (t: ToolObject): ToolObject => {
+      const { derived: _ignored, toolManager: _tm, ...rest } = t;
+      return { ...rest, ...(derived.length ? { derived } : {}), ...(toolManager ? { toolManager: true } : {}) };
     };
     seen.add(obj);
-    resolved.push({ tool: withDerived(list[0]), repeat: false });
-    for (const t of list.slice(1)) if (t.exposedTo.node) resolved.push({ tool: withDerived(t), repeat: true });
+    resolved.push({ tool: withShared(list[0]), repeat: false });
+    for (const t of list.slice(1)) if (t.exposedTo.node) resolved.push({ tool: withShared(t), repeat: true });
   }
   for (const obj of state.candidates) {
     if (seen.has(obj) || !isToolShaped(obj, resolve) || initialisesMutatedBinding(obj, sourceCode)) continue;
     seen.add(obj);
-    resolved.push({ tool: { node: obj, exposedTo: { value: undefined } }, repeat: false });
+    const tool: ToolObject = typedAsToolManagerTool(obj)
+      ? { node: obj, exposedTo: { value: undefined }, toolManager: true }
+      : { node: obj, exposedTo: { value: undefined } };
+    resolved.push({ tool, repeat: false });
   }
   state.resolved = resolved;
   return resolved;
@@ -202,7 +234,16 @@ export function discoverTools(
   const shaped = toolObjectsEnabled(context.settings);
   return {
     CallExpression(node) {
-      for (const tool of toolObjectsFromCall(node as ESTree.CallExpression, sites, resolve)) {
+      const call = node as ESTree.CallExpression;
+      const found = toolObjectsFromCall(call, sites, resolve);
+      if (!found.length) return;
+      const callee = unwrapChain(call.callee as ESTree.Node);
+      const isTmCall =
+        callee.type === "MemberExpression" &&
+        memberName(callee) === "registerTool" &&
+        receiverKind(callee.object as ESTree.Node, context.sourceCode) === "toolManager";
+      for (const item of found) {
+        const tool = isTmCall ? { ...item, toolManager: true } : item;
         const list = state.registrations.get(tool.node);
         if (list) list.push(tool);
         else state.registrations.set(tool.node, [tool]);

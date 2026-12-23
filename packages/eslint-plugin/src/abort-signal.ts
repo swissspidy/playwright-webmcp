@@ -145,12 +145,12 @@ export const consequentialAbortSignal: ESLintRule.RuleModule = {
   },
   create(context) {
     const resolve = makeResolver(context.sourceCode);
-    return discoverTools(context, resolve, ({ node: obj, derived }) => {
+    return discoverTools(context, resolve, ({ node: obj, derived, toolManager }) => {
       if (derived?.includes("annotations")) return;
       // A spread or unresolved computed key may carry annotations or execute this rule cannot see.
       if (obj.properties.some((p) => p.type !== "Property" || propertyKey(p) === undefined)) return;
       const resolvedNl = naturalLanguageObject(obj, resolve);
-      if (resolvedNl === DYNAMIC) return;
+      if (resolvedNl === DYNAMIC || (resolvedNl === undefined && toolManager)) return;
       const nl = resolvedNl ?? obj;
       if (nl !== obj && nl.properties.some((p) => p.type !== "Property" || propertyKey(p) === undefined)) return;
       const annotationsProp = findProperty(nl, "annotations");

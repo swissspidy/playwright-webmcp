@@ -67,6 +67,9 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
     const declList = declarativeByName.get(t.name);
     const decl = declList?.find((d) => !matchedForms.has(d)) ?? declList?.[0];
     if (decl) matchedForms.add(decl);
+    // A ToolManagerTool registered without naturalLanguageProperties is exposed to documents only:
+    // the spec sets description/title to "" and inputSchema/outputSchema/annotations to null.
+    const isNonNlp = Boolean(tm) && !decl && t.description === "" && !t.title && t.inputSchema === null && t.outputSchema === null && t.annotations === null;
     tools.push({
       name: String(t.name ?? ""),
       title: typeof t.title === "string" && t.title ? t.title : undefined,
@@ -76,6 +79,7 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
       annotations: safeJson(t.annotations) ?? undefined,
       origin: String(t.origin ?? location.origin),
       source: decl ? "declarative" : "imperative",
+      ...(isNonNlp ? { hasNaturalLanguageProperties: false } : {}),
       hasExecute: typeof t.execute === "function" || typeof t._execute === "function" ? true : decl ? true : undefined,
       declarative: decl ? decl.info : undefined,
       exposedTo: Array.isArray(t.exposedTo) ? t.exposedTo.map(String) : undefined,

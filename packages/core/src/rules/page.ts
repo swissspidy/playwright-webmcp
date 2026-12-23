@@ -1,5 +1,5 @@
 import { cosineWithNorms, lexicalSimilarity, termVector, vectorNorm, type SimilarityFn } from "../similarity.js";
-import { defineRule, finding, opt } from "./helpers.js";
+import { defineRule, finding, isAgentTool, opt } from "./helpers.js";
 
 export const duplicateToolName = defineRule({
   id: "duplicate-tool-name",
@@ -71,7 +71,7 @@ export const tooManyTools = defineRule({
   defaults: { max: 20 },
   check: (ctx) => {
     const max = opt(ctx, "max", 20);
-    const n = ctx.snapshot.tools.length;
+    const n = ctx.snapshot.tools.filter(isAgentTool).length;
     return n > max
       ? [
           finding(tooManyTools, `${n} tools are exposed on this page; consider keeping it under ${max}.`, {
