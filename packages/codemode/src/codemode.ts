@@ -171,9 +171,8 @@ export class CodeMode {
     if (isToolSource(target)) {
       registry = target;
     } else {
-      const passedSession = typeof (target as CdpLikeSession).send === "function" && typeof (target as CdpLikeSession).on === "function";
       const session = await sessionFor(target);
-      if (!passedSession) ownedSession = session;
+      if (session !== target) ownedSession = session;
       registry = new ToolRegistry(session, { navigationGraceMs: options.navigationGraceMs, firstToolWaitMs: options.firstToolWaitMs });
       ownedRegistry = true;
     }
@@ -284,81 +283,18 @@ export class CodeMode {
     await registry.settle();
     this.remember();
     const urlBefore = registry.url();
-    const toolsBefore = names(registry.list());
-    const defsBefore = toolDefinitions(registry.list());
+    const listBefore = registry.list();
+    const toolsBefore = names(listBefore);
+    const defsBefore = toolDefinitions(listBefore);
     const calls: CallRecord[] = [];
     const controller = new AbortController();
-    const maxCalls = this.options.maxCalls ?? 100;
-    let callCount = 0;
-
-    const host = async (op: string, payload: any): Promise<unknown> => {
-      switch (op) {
-        case "call":
-          if (++callCount > maxCalls) throw hostError("CallLimitError", `A script may make at most ${maxCalls} tool calls`);
-          return this.call(String(payload?.name), payload?.args === undefined ? {} : payload.args, calls, controller.signal);
-        case "url":
-          return registry.url();
-        case "tools":
-          // Right after a navigation the next page may not have registered its tools yet.
-          await registry.settle();
-          this.remember();
-          return registry.list().map((t) => ({
-            name: t.name,
-            description: t.description,
-            ...(t.inputSchema ? { inputSchema: t.inputSchema } : {}),
-            ...(t.annotations ? { annotations: t.annotations } : {}),
-          }));
-        case "goto": {
-          let url: URL;
-          try {
-            url = new URL(String(payload?.url), registry.url() || undefined);
-          } catch {
-            throw hostError("TypeError", `Invalid URL: ${payload?.url}`);
-          }
-          const web = url.protocol === "http:" || url.protocol === "https:";
-          if (!web || (this.options.canNavigate && !this.options.canNavigate(url)))
-            throw hostError("NavigationDeniedError", `Navigation to ${url.href} is not allowed`);
-          await this.rememberBeforeLeaving(controller.signal, "goto");
-          await registry.navigate(url.href);
-          return null;
-        }
-        case "back":
-          await this.rememberBeforeLeaving(controller.signal, "back");
-          return registry.back();
-        case "reload":
-          await this.rememberBeforeLeaving(controller.signal, "reload");
-          await registry.reload();
-          return null;
-        case "waitForTool":
-          return Boolean(await registry.waitForTool(String(payload?.name), Number(payload?.timeoutMs ?? this.toolWaitMs), controller.signal));
-        case "sleep": {
-          const ms = Math.min(Math.max(0, Number(payload?.ms) || 0), 30_000);
-          if (!controller.signal.aborted && ms > 0) {
-            await new Promise<void>((resolve) => {
-              const onAbort = () => {
-                clearTimeout(timer);
-                resolve();
-              };
-              const timer = setTimeout(() => {
-                controller.signal.removeEventListener("abort", onAbort);
-                resolve();
-              }, ms);
-              controller.signal.addEventListener("abort", onAbort, { once: true });
-            });
-          }
-          return null;
-        }
-        default:
-          throw hostError("TypeError", `Unknown operation ${op}`);
-      }
-    };
 
     let sandbox: SandboxResult;
     // Taken the moment the script ends, before anything that could let a pending call settle: a call
     // still pending then is reported as pending, whatever happens to it afterwards.
     let snapshot: CallRecord[] = [];
     try {
-      const providers = this.providers(host);
+      const providers = this.providers(calls, controller.signal);
       const executor = this.options.executor ?? new QuickJSExecutor(this.options);
       try {
         if (typeof (executor as Partial<DetailedExecutor>).run === "function") {
@@ -388,8 +324,9 @@ export class CodeMode {
     if (grace > 0) await new Promise((resolve) => setTimeout(resolve, grace));
     await registry.settle();
     this.remember();
-    const toolsAfter = names(registry.list());
-    const defsAfter = toolDefinitions(registry.list());
+    const listAfter = registry.list();
+    const toolsAfter = names(listAfter);
+    const defsAfter = toolDefinitions(listAfter);
     return {
       ok: sandbox.ok,
       ...(sandbox.ok ? { result: sandbox.value } : { error: sandbox.error }),
@@ -412,19 +349,78 @@ export class CodeMode {
    * uses) dispatches any name to the page, so tools registered later are callable too;
    * `browser` holds the navigation helpers.
    */
-  private providers(host: (op: string, payload?: unknown) => Promise<unknown>): ResolvedProvider[] {
+  private providers(calls: CallRecord[], signal: AbortSignal): ResolvedProvider[] {
+    const registry = this.registry;
+    const maxCalls = this.options.maxCalls ?? 100;
+    let callCount = 0;
     const tools = new Proxy(Object.create(null) as Record<string, ToolFn>, {
-      get: (_, name) => (typeof name === "string" ? (args?: unknown) => host("call", { name, args: args === undefined ? {} : args }) : undefined),
+      get: (_, name) =>
+        typeof name === "string"
+          ? async (args?: unknown) => {
+              if (++callCount > maxCalls) throw hostError("CallLimitError", `A script may make at most ${maxCalls} tool calls`);
+              return this.call(name, (args === undefined ? {} : args) as Record<string, unknown>, calls, signal);
+            }
+          : undefined,
     });
     const browser: Record<string, ToolFn> = Object.assign(Object.create(null), {
-      url: () => host("url"),
-      tools: () => host("tools"),
-      goto: (url: unknown) => host("goto", { url: String(url) }),
-      back: () => host("back"),
-      reload: () => host("reload"),
-      waitForTool: (name: unknown, options: unknown) =>
-        host("waitForTool", { name: String(name), timeoutMs: (options as { timeoutMs?: number } | undefined)?.timeoutMs }),
-      sleep: (ms: unknown) => host("sleep", { ms: Number(ms) }),
+      url: async () => registry.url(),
+      tools: async () => {
+        // Right after a navigation the next page may not have registered its tools yet.
+        await registry.settle();
+        this.remember();
+        return registry.list().map((t) => ({
+          name: t.name,
+          description: t.description,
+          ...(t.inputSchema ? { inputSchema: t.inputSchema } : {}),
+          ...(t.annotations ? { annotations: t.annotations } : {}),
+        }));
+      },
+      goto: async (rawUrl: unknown) => {
+        const str = String(rawUrl);
+        let url: URL;
+        try {
+          url = new URL(str, registry.url() || undefined);
+        } catch {
+          throw hostError("TypeError", `Invalid URL: ${str}`);
+        }
+        const web = url.protocol === "http:" || url.protocol === "https:";
+        if (!web || (this.options.canNavigate && !this.options.canNavigate(url))) {
+          throw hostError("NavigationDeniedError", `Navigation to ${url.href} is not allowed`);
+        }
+        await this.rememberBeforeLeaving(signal, "goto");
+        await registry.navigate(url.href);
+        return null;
+      },
+      back: async () => {
+        await this.rememberBeforeLeaving(signal, "back");
+        return registry.back();
+      },
+      reload: async () => {
+        await this.rememberBeforeLeaving(signal, "reload");
+        await registry.reload();
+        return null;
+      },
+      waitForTool: async (name: unknown, options: unknown) => {
+        const timeoutMs = Number((options as { timeoutMs?: number } | undefined)?.timeoutMs ?? this.toolWaitMs);
+        return Boolean(await registry.waitForTool(String(name), timeoutMs, signal));
+      },
+      sleep: async (rawMs: unknown) => {
+        const ms = Math.min(Math.max(0, Number(rawMs) || 0), 30_000);
+        if (!signal.aborted && ms > 0) {
+          await new Promise<void>((resolve) => {
+            const onAbort = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            const timer = setTimeout(() => {
+              signal.removeEventListener("abort", onAbort);
+              resolve();
+            }, ms);
+            signal.addEventListener("abort", onAbort, { once: true });
+          });
+        }
+        return null;
+      },
     });
     return [
       { name: "tools", fns: tools },
@@ -510,20 +506,16 @@ export class CodeMode {
         record.dispatch = undefined;
         if (++staleAttempts <= 2) continue;
       }
+      const decode = (output: unknown, parsed?: boolean) => (this.options.unwrapResults === false ? output : unwrapResult(output, { parsed }));
       switch (outcome.status) {
         case "completed": {
-          const result = this.options.unwrapResults === false ? outcome.output : unwrapResult(outcome.output, { parsed: outcome.parsed });
+          const result = decode(outcome.output, outcome.parsed);
           finish({ outcome: "completed", result });
           return result;
         }
         case "navigated": {
           this.lastNavigation = { tool: name, from, ...(outcome.url ? { to: pageKey(outcome.url) } : {}) };
-          const result =
-            outcome.output === undefined
-              ? { navigated: true, url: outcome.url }
-              : this.options.unwrapResults === false
-                ? outcome.output
-                : unwrapResult(outcome.output, { parsed: outcome.parsed });
+          const result = outcome.output === undefined ? { navigated: true, url: outcome.url } : decode(outcome.output, outcome.parsed);
           finish({ outcome: "navigated", result });
           return result;
         }

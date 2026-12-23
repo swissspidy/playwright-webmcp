@@ -16,8 +16,7 @@
  *
  * This module imports nothing but `common.ts`, so the sandbox page does not bundle QuickJS.
  */
-import { MAX_LOG_ENTRIES, MAX_LOG_TEXT, wrapUserCode } from "./common.js";
-import type { LogEntry } from "./sandbox.js";
+import { appendLog, wrapUserCode, type LogEntry } from "./common.js";
 
 export const FRAME_PROTOCOL = "webmcp-codemode/frame-1";
 
@@ -70,15 +69,12 @@ function runScript(request: RunRequest, port: MessagePort, workerUrl: string) {
   worker.onmessage = ({ data }) => {
     if (finished || !data || typeof data !== "object") return;
     switch (data.type) {
-      case "log": {
-        if (logs.length >= MAX_LOG_ENTRIES) return;
-        const level = ["log", "info", "warn", "error", "debug"].includes(data.level) ? data.level : "log";
-        let text = String(data.text);
-        if (text.length > MAX_LOG_TEXT) text = text.slice(0, MAX_LOG_TEXT) + `… (${text.length - MAX_LOG_TEXT} more characters)`;
-        logs.push({ level, text });
-        if (logs.length === MAX_LOG_ENTRIES) logs.push({ level: "warn", text: "[further console output dropped]" });
+      case "log":
+        appendLog(logs, () => ({
+          level: ["log", "info", "warn", "error", "debug"].includes(data.level) ? data.level : "log",
+          text: String(data.text),
+        }));
         return;
-      }
       case "call":
         port.postMessage({ type: "call", id: String(data.id), provider: String(data.provider), name: String(data.name), argsJson: String(data.argsJson) });
         return;

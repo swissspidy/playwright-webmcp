@@ -13,7 +13,7 @@
  * Errors keep their names (`ToolUnavailableError` and so on) and console output keeps its levels,
  * as with `QuickJSExecutor`.
  */
-import { IDENT, lookupProviderFn, serializeHostError } from "./common.js";
+import { invokeProvider, serializeHostError, validateProviderNames } from "./common.js";
 import { executeDetailed, type DetailedExecutor, type ExecuteResult, type ResolvedProvider, type ToolFn } from "./executor.js";
 import type { SandboxResult } from "./sandbox.js";
 import { FRAME_PROTOCOL } from "./sandbox-frame.js";
@@ -53,7 +53,7 @@ export class SandboxedFrameExecutor implements DetailedExecutor {
   }
 
   async run(code: string, providers: ResolvedProvider[]): Promise<SandboxResult> {
-    for (const p of providers) if (!IDENT.test(p.name)) throw new TypeError(`Provider name "${p.name}" is not a valid identifier`);
+    validateProviderNames(providers);
     const frame = await this.frameWindow();
     const byName = new Map(providers.map((p) => [p.name, p]));
     const timeoutMs = this.options.timeoutMs ?? 60_000;
@@ -84,10 +84,7 @@ export class SandboxedFrameExecutor implements DetailedExecutor {
         if (data.type !== "call") return;
         let reply: Record<string, unknown>;
         try {
-          const fn = lookupProviderFn(byName.get(data.provider)?.fns, data.name);
-          if (typeof fn !== "function") throw new Error(`Tool "${data.name}" not found`);
-          const args = JSON.parse(data.argsJson);
-          const value = await fn(...(Array.isArray(args) ? args : []));
+          const value = await invokeProvider(byName, data.provider, data.name, JSON.parse(data.argsJson));
           const valueJson = JSON.stringify(value === undefined ? null : value);
           // A function or symbol stringifies to undefined; the script gets a rejection instead of a hang.
           if (typeof valueJson !== "string") throw new TypeError(`${data.provider}.${data.name}() returned a value that is not JSON-serializable`);

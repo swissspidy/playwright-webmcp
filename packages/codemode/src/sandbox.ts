@@ -8,7 +8,7 @@
  * `Promise.all` runs host calls concurrently. Everything crosses the boundary
  * as JSON strings, so no guest object ever reaches the host.
  */
-import { MAX_LOG_ENTRIES, MAX_LOG_TEXT, serializeHostError, wrapUserCode } from "./common.js";
+import { appendLog, serializeHostError, wrapUserCode, type LogEntry } from "./common.js";
 import { newQuickJSWASMModule, newVariant, RELEASE_SYNC, type QuickJSContext, type QuickJSDeferredPromise, type QuickJSWASMModule } from "quickjs-emscripten";
 
 export interface SandboxLimits {
@@ -88,10 +88,7 @@ function compiledWasm(url: string): Promise<WebAssembly.Module> | undefined {
   return module;
 }
 
-export interface LogEntry {
-  level: "log" | "info" | "warn" | "error" | "debug";
-  text: string;
-}
+export type { LogEntry };
 
 export interface SandboxError {
   name: string;
@@ -194,12 +191,7 @@ export async function runInSandbox(code: string, host: HostHandler, extraPrelude
 
   try {
     const log = ctx.newFunction("__log", (levelH, textH) => {
-      if (logs.length >= MAX_LOG_ENTRIES) return;
-      const level = ctx.getString(levelH) as LogEntry["level"];
-      let text = ctx.getString(textH);
-      if (text.length > MAX_LOG_TEXT) text = text.slice(0, MAX_LOG_TEXT) + `… (${text.length - MAX_LOG_TEXT} more characters)`;
-      logs.push({ level, text });
-      if (logs.length === MAX_LOG_ENTRIES) logs.push({ level: "warn", text: "[further console output dropped]" });
+      appendLog(logs, () => ({ level: ctx.getString(levelH) as LogEntry["level"], text: ctx.getString(textH) }));
     });
     ctx.setProp(ctx.global, "__log", log);
     log.dispose();

@@ -3,19 +3,9 @@
  * that the sandbox page of an extension can bundle them without QuickJS.
  */
 
-export const MAX_LOG_ENTRIES = 500;
-export const MAX_LOG_TEXT = 4000;
+const MAX_LOG_ENTRIES = 500;
+const MAX_LOG_TEXT = 4000;
 export const IDENT = /^[A-Za-z_$][\w$]*$/;
-
-/**
- * Look up a callable provider function without leaking inherited `Object.prototype` methods
- * (such as `constructor`, `toString`, or `__defineGetter__`) from plain objects.
- */
-export function lookupProviderFn<T>(fns: Record<string, T> | undefined, name: string): T | undefined {
-  if (!fns || typeof name !== "string") return undefined;
-  if (Object.getPrototypeOf(fns) !== null && !Object.hasOwn(fns, name) && name in Object.prototype) return undefined;
-  return fns[name];
-}
 
 /**
  * Wrap user code: either an async function expression, or a function body that may `return`.
@@ -55,4 +45,36 @@ export function serializeHostError(err: unknown): { name: string; message: strin
     return { name: err.name || "Error", message: err.message, ...(data ? { data } : {}) };
   }
   return { name: "Error", message: String(err) };
+}
+
+export interface LogEntry {
+  level: "log" | "info" | "warn" | "error" | "debug";
+  text: string;
+}
+
+/** Append one console entry to a bounded log array, truncating oversized lines and noting overflow. */
+export function appendLog(logs: LogEntry[], read: () => LogEntry): void {
+  if (logs.length >= MAX_LOG_ENTRIES) return;
+  const { level, text: rawText } = read();
+  const text = rawText.length > MAX_LOG_TEXT ? rawText.slice(0, MAX_LOG_TEXT) + `… (${rawText.length - MAX_LOG_TEXT} more characters)` : rawText;
+  logs.push({ level, text });
+  if (logs.length === MAX_LOG_ENTRIES) logs.push({ level: "warn", text: "[further console output dropped]" });
+}
+
+export function validateProviderNames(providers: ReadonlyArray<{ name: string }>): void {
+  for (const p of providers) if (!IDENT.test(p.name)) throw new TypeError(`Provider name "${p.name}" is not a valid identifier`);
+}
+
+/** Look up and invoke a provider function without leaking inherited `Object.prototype` methods. */
+export function invokeProvider(
+  byName: ReadonlyMap<string, { fns: Record<string, (...args: any[]) => unknown> }>,
+  provider: string,
+  name: string,
+  args: unknown,
+): unknown {
+  const fns = byName.get(provider)?.fns;
+  const fn =
+    fns && typeof name === "string" && (Object.getPrototypeOf(fns) === null || Object.hasOwn(fns, name) || !(name in Object.prototype)) ? fns[name] : undefined;
+  if (typeof fn !== "function") throw new Error(`Tool "${name}" not found`);
+  return fn(...(Array.isArray(args) ? args : []));
 }

@@ -9,7 +9,7 @@
  */
 import { WebMcpUnsupportedError, ToolTimeoutError, type InvokeOutcome, type ToolInfo } from "./registry.js";
 import type { ToolSource } from "./source.js";
-import { sameUrl, settleSource, toolSignature, waitForToolFrom } from "./source-utils.js";
+import { forgetPending, racePendingInvoke, sameUrl, settleSource, toolSignature, waitForToolFrom } from "./source-utils.js";
 import { tabAgent } from "./tab-agent.js";
 
 export interface ChromeTabSourceOptions {
@@ -203,7 +203,7 @@ export class ChromeTabSource implements ToolSource {
     this.loadEvent({ kind: "error", url: this.currentUrl, error: `Tab ${this.tabId} is gone` });
     this.loadListeners.clear();
     for (const [id, p] of this.pending) {
-      this.forget(id);
+      forgetPending(this.pending, id);
       p.resolve({ status: "error", error: `Tab ${this.tabId} is gone` });
     }
     this.changed();
@@ -267,7 +267,7 @@ export class ChromeTabSource implements ToolSource {
     try {
       port.postMessage({ type: "invoke", id, toolId: tool.toolId, input });
     } catch {
-      this.forget(id);
+      forgetPending(this.pending, id);
       return { status: "error", error: "The tool's page is gone", stale: true };
     }
     const sendCancel = () => {
@@ -278,81 +278,63 @@ export class ChromeTabSource implements ToolSource {
         // the page is gone already
       }
     };
-    const onAbort = () => {
-      const entry = this.pending.get(id);
-      if (!entry) return;
-      this.forget(id);
-      sendCancel();
-      entry.resolve({ status: "canceled" });
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        const entry = this.pending.get(id);
-        this.forget(id);
-        // The document already went away and the call was only waiting for that to be confirmed.
-        if (entry?.graceTimer) {
-          entry.resolve({ status: "navigated", url: this.currentUrl });
-          return;
-        }
-        sendCancel();
-        reject(new ToolTimeoutError(`Tool "${tool.name}" did not respond within ${timeoutMs} ms`));
-      }, timeoutMs);
+    return racePendingInvoke(this.pending, id, result, {
+      navigatedUrl: () => this.currentUrl,
+      cancel: sendCancel,
+      timeoutMs,
+      timeoutError: () => new ToolTimeoutError(`Tool "${tool.name}" did not respond within ${timeoutMs} ms`),
+      signal,
     });
-    try {
-      return await Promise.race([result, timeout]);
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-    }
   }
 
   async navigate(url: string, timeoutMs = 30_000): Promise<void> {
-    if (this.disposed) throw new Error(`Navigation to ${url} failed: Tab ${this.tabId} is gone`);
-    const loaded = this.waitForLoad(timeoutMs, (e, committed) => {
-      if (e.kind === "same-document") return sameUrl(e.url, url);
-      return committed;
-    });
-    try {
-      await this.chrome.tabs.update(this.tabId, { url });
-    } catch (err) {
-      loaded.cancel();
-      throw err;
-    }
-    const error = await loaded.promise;
-    if (error) throw new Error(`Navigation to ${url} failed: ${error}`);
-    await this.settle();
+    await this.runNavigation(
+      `Navigation to ${url} failed`,
+      timeoutMs,
+      (e, committed) => (e.kind === "same-document" ? sameUrl(e.url, url) : committed),
+      () => this.chrome.tabs.update(this.tabId, { url }),
+    );
   }
 
   async back(timeoutMs = 30_000): Promise<boolean> {
-    if (this.disposed) throw new Error(`Going back failed: Tab ${this.tabId} is gone`);
-    const loaded = this.waitForLoad(timeoutMs, (e, committed) => e.kind === "same-document" || committed);
-    try {
-      await this.chrome.tabs.goBack(this.tabId);
-    } catch {
-      // No previous entry.
-      loaded.cancel();
-      return false;
-    }
-    const error = await loaded.promise;
-    if (error) throw new Error(`Going back failed: ${error}`);
-    await this.settle();
-    return true;
+    return this.runNavigation(
+      "Going back failed",
+      timeoutMs,
+      (e, committed) => e.kind === "same-document" || committed,
+      () => this.chrome.tabs.goBack(this.tabId),
+      true,
+    );
   }
 
   async reload(timeoutMs = 30_000): Promise<void> {
-    if (this.disposed) throw new Error(`Reload failed: Tab ${this.tabId} is gone`);
-    const loaded = this.waitForLoad(timeoutMs, (e, committed) => committed);
+    await this.runNavigation(
+      "Reload failed",
+      timeoutMs,
+      (_e, committed) => committed,
+      () => this.chrome.tabs.reload(this.tabId),
+    );
+  }
+
+  private async runNavigation(
+    failurePrefix: string,
+    timeoutMs: number,
+    accept: (event: LoadEvent, committed: boolean) => boolean,
+    command: () => Promise<unknown>,
+    returnFalseOnCommandError = false,
+  ): Promise<boolean> {
+    if (this.disposed) throw new Error(`${failurePrefix}: Tab ${this.tabId} is gone`);
+    const loaded = this.waitForLoad(timeoutMs, accept);
     try {
-      await this.chrome.tabs.reload(this.tabId);
+      await command();
     } catch (err) {
       loaded.cancel();
+      if (returnFalseOnCommandError) return false;
       throw err;
     }
     const error = await loaded.promise;
-    if (error) throw new Error(`Reload failed: ${error}`);
+    if (error) throw new Error(`${failurePrefix}: ${error}`);
     await this.settle();
+    return true;
   }
 
   /**
@@ -458,7 +440,7 @@ export class ChromeTabSource implements ToolSource {
     // Calls on the old document are cut short by the navigation.
     for (const [id, p] of this.pending) {
       if (p.generation >= this.generation) continue;
-      this.forget(id);
+      forgetPending(this.pending, id);
       p.resolve({ status: "navigated", url: d.url });
     }
     this.changed();
@@ -525,7 +507,7 @@ export class ChromeTabSource implements ToolSource {
       case "result": {
         const p = this.pending.get(String(message.id));
         if (!p) return;
-        this.forget(String(message.id));
+        forgetPending(this.pending, String(message.id));
         const navigated = p.generation !== this.generation;
         if (message.ok) {
           const parsed = message.parsed ? { parsed: true } : {};
@@ -607,12 +589,6 @@ export class ChromeTabSource implements ToolSource {
     const existing = this.toolIndex.get(k);
     if (existing) existing.info = updated;
     this.changed();
-  }
-
-  private forget(id: string) {
-    const p = this.pending.get(id);
-    if (p?.graceTimer) clearTimeout(p.graceTimer);
-    this.pending.delete(id);
   }
 
   private changed() {
