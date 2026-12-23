@@ -9,7 +9,7 @@ import type { Rule as ESLintRule } from "eslint";
 import type * as ESTree from "estree";
 import { initialisesMutatedBinding, typedAsToolManagerTool } from "./discover.js";
 import { ruleDocsUrl } from "./docs-url.js";
-import { NL_FIELDS, findProperty, isUndefinedExpr, memberName, naturalLanguageObject, propertyKey, staticValue, unwrap } from "./extract.js";
+import { NL_FIELDS, findProperty, memberName, naturalLanguageObject, propertyKey, staticValue, unwrap } from "./extract.js";
 import { WINDOW_SELF_MEMBERS, isDocumentReceiver, isNavigatorReceiver, isWindowReceiver, receiverKind, unwrapChain, type ReceiverKind } from "./receiver.js";
 import { makeResolver } from "./rule.js";
 import { toolObjectsEnabled } from "./settings.js";
@@ -118,31 +118,24 @@ export const noLegacyApi: ESLintRule.RuleModule = {
         if (kind) checkPattern(pattern, kind);
       }
     };
+    const reportLegacyAccess = (key: string, receiver: ESTree.Node, reportNode: ESTree.Node) => {
+      if (key === "modelContext" && isNavigatorReceiver(receiver, context.sourceCode)) {
+        context.report({ node: reportNode as ESLintRule.Node, messageId: "navigatorModelContext" });
+      } else if (LEGACY_METHODS.has(key) && receiverKind(receiver, context.sourceCode)) {
+        context.report({ node: reportNode as ESLintRule.Node, messageId: key });
+      }
+    };
     return {
       MemberExpression(node) {
         const member = node as ESTree.MemberExpression;
         const prop = memberName(member, resolve);
-        if (!prop) return;
-        if (prop === "modelContext" && isNavigatorReceiver(member.object as ESTree.Node, context.sourceCode)) {
-          context.report({ node: member.property as ESLintRule.Node, messageId: "navigatorModelContext" });
-          return;
-        }
-        if (LEGACY_METHODS.has(prop) && receiverKind(member.object as ESTree.Node, context.sourceCode)) {
-          context.report({ node: member.property as ESLintRule.Node, messageId: prop });
-        }
+        if (prop) reportLegacyAccess(prop, member.object as ESTree.Node, member.property as ESTree.Node);
       },
       BinaryExpression(node) {
         const bin = node as ESTree.BinaryExpression;
         if (bin.operator !== "in" || bin.left.type === "PrivateIdentifier") return;
         const key = staticValue(bin.left as ESTree.Node, resolve);
-        if (typeof key !== "string") return;
-        if (key === "modelContext" && isNavigatorReceiver(bin.right as ESTree.Node, context.sourceCode)) {
-          context.report({ node: bin as ESLintRule.Node, messageId: "navigatorModelContext" });
-          return;
-        }
-        if (LEGACY_METHODS.has(key) && receiverKind(bin.right as ESTree.Node, context.sourceCode)) {
-          context.report({ node: bin as ESLintRule.Node, messageId: key });
-        }
+        if (typeof key === "string") reportLegacyAccess(key, bin.right as ESTree.Node, bin);
       },
       VariableDeclarator(node) {
         const decl = node as ESTree.VariableDeclarator;
@@ -185,7 +178,7 @@ export const noFlatToolProperties: ESLintRule.RuleModule = {
       for (const field of NL_FIELDS) {
         const prop = findProperty(obj, field);
         if (!prop) continue;
-        if (!prop.method && prop.kind === "init" && isUndefinedExpr(prop.value as ESTree.Node, resolve)) continue;
+        if (!prop.method && prop.kind === "init" && staticValue(prop.value as ESTree.Node, resolve) === undefined) continue;
         context.report({
           node: prop.key as ESLintRule.Node,
           messageId: hasNlp ? "flatWithNlp" : "flatWithoutNlp",

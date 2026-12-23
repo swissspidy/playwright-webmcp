@@ -178,6 +178,47 @@ function findNavigation(fn: AnyFunction, resolve: Resolver, sourceCode: SourceCo
   return undefined;
 }
 
+export interface ResolvedExecuteTool {
+  execute: ESTree.Property;
+  fn: AnyFunction;
+  hints: ReturnType<typeof toolHints>;
+  name: string;
+}
+
+/**
+ * Shared prelude for execute-body rules (`navigation-consequential` and `consequential-abort-signal`):
+ * resolves a tool's `execute` function, static `annotations` hints, and tool name when statically inspectable.
+ */
+export function resolveExecuteTool(
+  found: { node: ESTree.ObjectExpression; derived?: readonly string[]; toolManager?: boolean },
+  resolve: Resolver,
+  sourceCode: SourceCode,
+): ResolvedExecuteTool | undefined {
+  const { node: obj, derived, toolManager } = found;
+  if (derived?.includes("annotations")) return undefined;
+  // A spread or unresolved computed key may carry annotations or execute this rule cannot see.
+  if (obj.properties.some((p) => p.type !== "Property" || propertyKey(p) === undefined)) return undefined;
+  const execute = findProperty(obj, "execute");
+  if (!execute) return undefined;
+  const fn = functionOf(execute.value as Node, resolve, sourceCode);
+  if (!fn) return undefined;
+  const resolvedNl = naturalLanguageObject(obj, resolve);
+  if (resolvedNl === DYNAMIC || resolvedNl === INVALID_NL || (resolvedNl === undefined && toolManager)) return undefined;
+  const nl = resolvedNl ?? obj;
+  if (nl !== obj && nl.properties.some((p) => p.type !== "Property" || propertyKey(p) === undefined)) return undefined;
+  const annotationsProp = findProperty(nl, "annotations");
+  const annotations = annotationsProp ? staticValue(annotationsProp.value as Node, resolve) : undefined;
+  if (annotations === DYNAMIC) return undefined;
+  const nameProp = findProperty(obj, "name");
+  const name = nameProp ? staticValue(nameProp.value as Node, resolve) : undefined;
+  return {
+    execute,
+    fn,
+    hints: toolHints(annotations as Record<string, unknown> | undefined),
+    name: typeof name === "string" ? name : "(computed)",
+  };
+}
+
 export const navigationConsequential: ESLintRule.RuleModule = {
   meta: {
     type: "suggestion",
@@ -195,31 +236,16 @@ export const navigationConsequential: ESLintRule.RuleModule = {
   },
   create(context) {
     const resolve = makeResolver(context.sourceCode);
-    return discoverTools(context, resolve, ({ node: obj, derived, toolManager }) => {
-      if (derived?.includes("annotations")) return;
-      // A spread or unresolved computed key may carry annotations or execute this rule cannot see.
-      if (obj.properties.some((p) => p.type !== "Property" || propertyKey(p) === undefined)) return;
-      const execute = findProperty(obj, "execute");
-      if (!execute) return;
-      const fn = functionOf(execute.value as Node, resolve, context.sourceCode);
-      if (!fn) return;
-      const resolvedNl = naturalLanguageObject(obj, resolve);
-      if (resolvedNl === DYNAMIC || resolvedNl === INVALID_NL || (resolvedNl === undefined && toolManager)) return;
-      const nl = resolvedNl ?? obj;
-      if (nl !== obj && nl.properties.some((p) => p.type !== "Property" || propertyKey(p) === undefined)) return;
-      const annotationsProp = findProperty(nl, "annotations");
-      const annotations = annotationsProp ? staticValue(annotationsProp.value as Node, resolve) : undefined;
-      if (annotations === DYNAMIC) return;
-      const hints = toolHints(annotations as Record<string, unknown> | undefined);
-      if (hints.readOnly !== true && hints.consequential !== undefined) return;
-      const hit = findNavigation(fn, resolve, context.sourceCode);
+    return discoverTools(context, resolve, (found) => {
+      const tool = resolveExecuteTool(found, resolve, context.sourceCode);
+      if (!tool) return;
+      if (tool.hints.readOnly !== true && tool.hints.consequential !== undefined) return;
+      const hit = findNavigation(tool.fn, resolve, context.sourceCode);
       if (!hit) return;
-      const nameProp = findProperty(obj, "name");
-      const name = nameProp ? staticValue(nameProp.value as Node, resolve) : undefined;
       context.report({
         node: hit.node as ESLintRule.Node,
-        messageId: hints.readOnly === true ? "readOnly" : "undeclared",
-        data: { name: typeof name === "string" ? name : "(computed)", how: hit.how },
+        messageId: tool.hints.readOnly === true ? "readOnly" : "undeclared",
+        data: { name: tool.name, how: hit.how },
       });
     });
   },

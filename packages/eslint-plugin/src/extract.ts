@@ -68,14 +68,6 @@ export function propertyKey(prop: ESTree.Property, resolve?: Resolver): string |
   return undefined;
 }
 
-/** True when an expression statically evaluates to `undefined` (`undefined` or side-effect-free `void ...`). */
-export function isUndefinedExpr(node: Node, resolve: Resolver = identity): boolean {
-  const n = unwrap(resolve(node));
-  if (n.type === "Identifier" && n.name === "undefined") return true;
-  if (n.type === "UnaryExpression" && n.operator === "void") return staticValue(n.argument, resolve) !== DYNAMIC;
-  return false;
-}
-
 /** Evaluate a literal expression tree to JSON-like data, or DYNAMIC. Functions become DYNAMIC. */
 export function staticValue(input: Node, resolve: Resolver = identity): Static {
   const node = unwrap(resolve(input));
@@ -144,6 +136,12 @@ export function findProperty(obj: ESTree.ObjectExpression, key: string): ESTree.
   return undefined;
 }
 
+/** Value expression of a property on an object literal, if present (narrowed away from ESTree's AssignmentPattern union). */
+export function findPropertyValue(obj: ESTree.ObjectExpression, key: string): Node | undefined {
+  const prop = findProperty(obj, key);
+  return prop && prop.value.type !== "AssignmentPattern" ? (prop.value as Node) : undefined;
+}
+
 /** Follow a JSON-pointer-ish path ("/properties/query/description") through nested literals. */
 export function nodeAtPath(obj: ESTree.ObjectExpression, path: string, resolve: Resolver = identity): Node | undefined {
   let current: Node = obj;
@@ -180,7 +178,7 @@ export function naturalLanguageObject(
   if (!prop) return undefined;
   if (prop.method || prop.kind !== "init") return DYNAMIC;
   const n = unwrap(resolve(prop.value as Node));
-  if (isUndefinedExpr(n, resolve)) return undefined;
+  if (staticValue(n, resolve) === undefined) return undefined;
   if (n.type === "ObjectExpression") return n;
   // WebIDL treats null as an empty dictionary and rejects primitives/arrays with TypeError;
   // statically non-object values contribute no NL fields rather than suppressing rules as DYNAMIC.

@@ -58,153 +58,93 @@ function singleBinding(variable: Scope.Variable | undefined): Target | undefined
   return { node: def.node.init as ESTree.Node, path };
 }
 
-function withVariable<T>(seen: Set<Scope.Variable>, variable: Scope.Variable, fn: () => T): T {
+interface TargetMatcher<T> {
+  onProp: (prop: string, parent: Target) => T | undefined;
+  onGlobal?: (name: string) => T | undefined;
+  mergeLogical?: (left: T | undefined, right: T | undefined) => T | undefined;
+}
+
+function resolveTarget<T>(target: Target, sourceCode: SourceCode, seen: Set<Scope.Variable>, match: TargetMatcher<T>): T | undefined {
+  if (target.path.length > 0) {
+    return match.onProp(target.path[target.path.length - 1], { node: target.node, path: target.path.slice(0, -1) });
+  }
+  const n = unwrapChain(target.node);
+  if (n.type === "MemberExpression") {
+    const prop = memberName(n);
+    return prop ? resolveTarget({ node: n.object as ESTree.Node, path: [prop] }, sourceCode, seen, match) : undefined;
+  }
+  if (n.type === "LogicalExpression" && (n.operator === "??" || n.operator === "||")) {
+    const left = resolveTarget({ node: n.left as ESTree.Node, path: [] }, sourceCode, seen, match);
+    if (!match.mergeLogical && left !== undefined) return left;
+    const right = resolveTarget({ node: n.right as ESTree.Node, path: [] }, sourceCode, seen, match);
+    return match.mergeLogical ? match.mergeLogical(left, right) : right;
+  }
+  if (n.type !== "Identifier") return undefined;
+  const variable = findVariable(n, sourceCode);
+  if (match.onGlobal && (!variable || variable.defs.length === 0)) {
+    const hit = match.onGlobal(n.name);
+    if (hit !== undefined) return hit;
+  }
+  if (!variable || seen.has(variable)) return undefined;
+  const binding = singleBinding(variable);
+  if (!binding) return undefined;
   seen.add(variable);
   try {
-    return fn();
+    return resolveTarget(binding, sourceCode, seen, match);
   } finally {
     seen.delete(variable);
   }
 }
 
 function isContentDocumentTarget(target: Target, sourceCode: SourceCode, seen: Set<Scope.Variable>): boolean {
-  if (target.path.length > 0) return target.path[target.path.length - 1] === "contentDocument";
-  const n = unwrapChain(target.node);
-  if (n.type === "MemberExpression") return memberName(n) === "contentDocument";
-  if (n.type === "LogicalExpression" && (n.operator === "??" || n.operator === "||")) {
-    return (
-      isContentDocumentTarget({ node: n.left as ESTree.Node, path: [] }, sourceCode, seen) ||
-      isContentDocumentTarget({ node: n.right as ESTree.Node, path: [] }, sourceCode, seen)
-    );
-  }
-  if (n.type !== "Identifier") return false;
-  const variable = findVariable(n, sourceCode);
-  if (!variable || seen.has(variable)) return false;
-  const binding = singleBinding(variable);
-  if (!binding) return false;
-  return withVariable(seen, variable, () => isContentDocumentTarget(binding, sourceCode, seen));
+  return Boolean(resolveTarget(target, sourceCode, seen, { onProp: (prop) => (prop === "contentDocument" ? true : undefined) }));
 }
 
 function isDocumentTarget(target: Target, sourceCode: SourceCode, seen: Set<Scope.Variable>): boolean {
-  if (target.path.length > 0) {
-    const prop = target.path[target.path.length - 1];
-    const parent: Target = { node: target.node, path: target.path.slice(0, -1) };
-    return prop === "document" && isWindowTarget(parent, sourceCode, seen);
-  }
-  const n = unwrapChain(target.node);
-  if (n.type === "Identifier") {
-    const variable = findVariable(n, sourceCode);
-    if (n.name === "document" && (!variable || variable.defs.length === 0)) return true;
-    if (!variable || seen.has(variable)) return false;
-    const binding = singleBinding(variable);
-    if (!binding) return false;
-    return withVariable(seen, variable, () => isDocumentTarget(binding, sourceCode, seen));
-  }
-  if (n.type === "MemberExpression") {
-    const prop = memberName(n);
-    if (!prop) return false;
-    return isDocumentTarget({ node: n.object as ESTree.Node, path: [prop] }, sourceCode, seen);
-  }
-  if (n.type === "LogicalExpression" && (n.operator === "??" || n.operator === "||")) {
-    return (
-      isDocumentTarget({ node: n.left as ESTree.Node, path: [] }, sourceCode, seen) ||
-      isDocumentTarget({ node: n.right as ESTree.Node, path: [] }, sourceCode, seen)
-    );
-  }
-  return false;
+  return Boolean(
+    resolveTarget(target, sourceCode, seen, {
+      onGlobal: (name) => (name === "document" ? true : undefined),
+      onProp: (prop, parent) => (prop === "document" && isWindowTarget(parent, sourceCode, seen) ? true : undefined),
+    }),
+  );
 }
 
 function isWindowTarget(target: Target, sourceCode: SourceCode, seen: Set<Scope.Variable>): boolean {
-  if (target.path.length > 0) {
-    const prop = target.path[target.path.length - 1];
-    const parent: Target = { node: target.node, path: target.path.slice(0, -1) };
-    if (WINDOW_SELF_MEMBERS.has(prop)) return isWindowTarget(parent, sourceCode, seen);
-    if (prop === "defaultView") return isDocumentTarget(parent, sourceCode, seen);
-    return false;
-  }
-  const n = unwrapChain(target.node);
-  if (n.type === "Identifier") {
-    const variable = findVariable(n, sourceCode);
-    if (WINDOW_GLOBALS.has(n.name) && (!variable || variable.defs.length === 0)) return true;
-    if (!variable || seen.has(variable)) return false;
-    const binding = singleBinding(variable);
-    if (!binding) return false;
-    return withVariable(seen, variable, () => isWindowTarget(binding, sourceCode, seen));
-  }
-  if (n.type === "MemberExpression") {
-    const prop = memberName(n);
-    if (!prop) return false;
-    return isWindowTarget({ node: n.object as ESTree.Node, path: [prop] }, sourceCode, seen);
-  }
-  if (n.type === "LogicalExpression" && (n.operator === "??" || n.operator === "||")) {
-    return (
-      isWindowTarget({ node: n.left as ESTree.Node, path: [] }, sourceCode, seen) ||
-      isWindowTarget({ node: n.right as ESTree.Node, path: [] }, sourceCode, seen)
-    );
-  }
-  return false;
+  return Boolean(
+    resolveTarget(target, sourceCode, seen, {
+      onGlobal: (name) => (WINDOW_GLOBALS.has(name) ? true : undefined),
+      onProp: (prop, parent) => {
+        if (WINDOW_SELF_MEMBERS.has(prop)) return isWindowTarget(parent, sourceCode, seen) ? true : undefined;
+        if (prop === "defaultView") return isDocumentTarget(parent, sourceCode, seen) ? true : undefined;
+        return undefined;
+      },
+    }),
+  );
 }
 
 function isNavigatorTarget(target: Target, sourceCode: SourceCode, seen: Set<Scope.Variable>): boolean {
-  if (target.path.length > 0) {
-    const prop = target.path[target.path.length - 1];
-    const parent: Target = { node: target.node, path: target.path.slice(0, -1) };
-    return prop === "navigator" && isWindowTarget(parent, sourceCode, seen);
-  }
-  const n = unwrapChain(target.node);
-  if (n.type === "Identifier") {
-    const variable = findVariable(n, sourceCode);
-    if (n.name === "navigator" && (!variable || variable.defs.length === 0)) return true;
-    if (!variable || seen.has(variable)) return false;
-    const binding = singleBinding(variable);
-    if (!binding) return false;
-    return withVariable(seen, variable, () => isNavigatorTarget(binding, sourceCode, seen));
-  }
-  if (n.type === "MemberExpression") {
-    const prop = memberName(n);
-    if (!prop) return false;
-    return isNavigatorTarget({ node: n.object as ESTree.Node, path: [prop] }, sourceCode, seen);
-  }
-  if (n.type === "LogicalExpression" && (n.operator === "??" || n.operator === "||")) {
-    return (
-      isNavigatorTarget({ node: n.left as ESTree.Node, path: [] }, sourceCode, seen) ||
-      isNavigatorTarget({ node: n.right as ESTree.Node, path: [] }, sourceCode, seen)
-    );
-  }
-  return false;
+  return Boolean(
+    resolveTarget(target, sourceCode, seen, {
+      onGlobal: (name) => (name === "navigator" ? true : undefined),
+      onProp: (prop, parent) => (prop === "navigator" && isWindowTarget(parent, sourceCode, seen) ? true : undefined),
+    }),
+  );
 }
 
 function receiverKindTarget(target: Target, sourceCode: SourceCode, seen: Set<Scope.Variable>): ReceiverKind | undefined {
-  if (target.path.length > 0) {
-    const prop = target.path[target.path.length - 1];
-    const parent: Target = { node: target.node, path: target.path.slice(0, -1) };
-    if (
-      prop === "modelContext" &&
-      (isDocumentTarget(parent, sourceCode, seen) || isNavigatorTarget(parent, sourceCode, seen) || isContentDocumentTarget(parent, sourceCode, seen))
-    ) {
-      return "modelContext";
-    }
-    if (prop === "toolManager" && isWindowTarget(parent, sourceCode, seen)) return "toolManager";
-    return undefined;
-  }
-  const n = unwrapChain(target.node);
-  if (n.type === "MemberExpression") {
-    const prop = memberName(n);
-    if (!prop) return undefined;
-    return receiverKindTarget({ node: n.object as ESTree.Node, path: [prop] }, sourceCode, seen);
-  }
-  if (n.type === "LogicalExpression" && (n.operator === "??" || n.operator === "||")) {
-    const left = receiverKindTarget({ node: n.left as ESTree.Node, path: [] }, sourceCode, seen);
-    const right = receiverKindTarget({ node: n.right as ESTree.Node, path: [] }, sourceCode, seen);
-    if (left && right && left !== right) return "modelContext";
-    return left ?? right;
-  }
-  if (n.type !== "Identifier") return undefined;
-  const variable = findVariable(n, sourceCode);
-  if (!variable || seen.has(variable)) return undefined;
-  const binding = singleBinding(variable);
-  if (!binding) return undefined;
-  return withVariable(seen, variable, () => receiverKindTarget(binding, sourceCode, seen));
+  return resolveTarget<ReceiverKind>(target, sourceCode, seen, {
+    onProp: (prop, parent) => {
+      if (
+        prop === "modelContext" &&
+        (isDocumentTarget(parent, sourceCode, seen) || isNavigatorTarget(parent, sourceCode, seen) || isContentDocumentTarget(parent, sourceCode, seen))
+      ) {
+        return "modelContext";
+      }
+      if (prop === "toolManager" && isWindowTarget(parent, sourceCode, seen)) return "toolManager";
+      return undefined;
+    },
+    mergeLogical: (left, right) => (left && right && left !== right ? "modelContext" : (left ?? right)),
+  });
 }
 
 /** Identifies the global `document` (or `window.document` equivalents) and non-reassigned aliases of it. */
