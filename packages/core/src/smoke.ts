@@ -4,7 +4,7 @@
  */
 import type { Finding, JsonSchema, Severity } from "./types.js";
 import type { ArgumentKind } from "./generate.js";
-import { walk } from "./rules/helpers.js";
+import { countBySeverity, walk } from "./rules/helpers.js";
 import { scanValue } from "./injection.js";
 import { toolHints } from "./annotations.js";
 
@@ -538,9 +538,7 @@ function validateAgainstSchema(value: unknown, schema: JsonSchema | boolean, pat
 
 export function judgeRuns(runs: SmokeRun[], budgets: SmokeBudgets = {}): SmokeReport {
   const findings = runs.flatMap((r) => judgeRun(r, budgets));
-  const counts: Record<Severity, number> = { error: 0, warning: 0, info: 0 };
-  for (const f of findings) counts[f.severity]++;
-  return { runs, findings, counts };
+  return { runs, findings, counts: countBySeverity(findings) };
 }
 
 /** Markdown table of the generated inputs a smoke run executed and what came back. */

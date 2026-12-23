@@ -20,6 +20,7 @@
  */
 import type { Frame, Page } from "@playwright/test";
 import type { WebMCP as WebMCPTypes } from "webmcp-types";
+import { describeError, safeString, serializeErrorCause, toJsonSafe, type ErrorDetails } from "./error-utils.js";
 
 /** A tool as the page's `getTools()` lists it. Opaque to callers beyond these fields; pass it back to `execute()`. */
 export type PageTool = WebMCPTypes.Tool;
@@ -34,12 +35,7 @@ export interface PageExecuteOptions {
   abortToken?: string;
 }
 
-export interface PageErrorDetails {
-  error: string;
-  errorName?: string;
-  errorCause?: unknown;
-  canceled: boolean;
-}
+export type PageErrorDetails = ErrorDetails;
 
 export type PageExecuteOutcome =
   { ok: true; result: unknown } | { ok: false; error: string; errorName?: string; errorCause?: unknown; canceled?: boolean; unserializableResult?: boolean };
@@ -77,9 +73,15 @@ declare global {
   }
 }
 
+interface PageApiHelpers {
+  toJson: typeof toJsonSafe;
+  describeError: typeof describeError;
+}
+
 /** Defines `window.__webmcpPage` in the current frame. Idempotent. Evaluated in the page: keep it self contained. */
-export function installPageApi(): void {
+function installPageApi(helpers: PageApiHelpers): void {
   if (window.__webmcpPage) return;
+  const { toJson, describeError } = helpers;
   const modelContext = () => (document as unknown as { modelContext?: WebMCPTypes.ModelContext }).modelContext;
   const toolManager = () =>
     (
@@ -92,126 +94,6 @@ export function installPageApi(): void {
       }
     ).toolManager;
   const aborts: Record<string, AbortController | "aborted"> = Object.create(null);
-
-  function safeString(value: unknown): string {
-    try {
-      return String(value);
-    } catch {
-      try {
-        return Object.prototype.toString.call(value);
-      } catch {
-        return "[Unserializable]";
-      }
-    }
-  }
-
-  function toJson(value: unknown): unknown {
-    try {
-      return JSON.parse(JSON.stringify(value === undefined ? null : value));
-    } catch {
-      return safeString(value);
-    }
-  }
-
-  function serializeCause(value: unknown, depth = 0, seen = new Set<object>()): unknown {
-    if (value === undefined) return undefined;
-    if (value && typeof value === "object") {
-      if (seen.has(value)) return "[Circular]";
-      let tag = "";
-      try {
-        tag = Object.prototype.toString.call(value);
-      } catch {}
-      let isErrorLike = tag === "[object Error]" || tag === "[object DOMException]" || tag === "[object ToolExecutionError]";
-      if (!isErrorLike) {
-        try {
-          const isError = (Error as { isError?: (v: unknown) => boolean }).isError;
-          isErrorLike =
-            value instanceof Error ||
-            (typeof DOMException === "function" && value instanceof DOMException) ||
-            (typeof isError === "function" && isError(value));
-        } catch {}
-      }
-      if (isErrorLike) {
-        let name = "Error";
-        try {
-          const rawName = (value as { name?: unknown }).name;
-          if (typeof rawName === "string" && rawName) name = rawName;
-        } catch {}
-        let message: string | undefined;
-        try {
-          const rawMessage = (value as { message?: unknown }).message;
-          if (typeof rawMessage === "string") message = rawMessage;
-        } catch {}
-        const out: Record<string, unknown> = {
-          name,
-          message: message !== undefined ? message : safeString(value),
-        };
-        if (depth < 5) {
-          let hasCause = false;
-          let cause: unknown;
-          let unreadable = false;
-          try {
-            if ("cause" in value) {
-              cause = (value as { cause?: unknown }).cause;
-              hasCause = cause !== undefined;
-            }
-          } catch {
-            hasCause = true;
-            unreadable = true;
-          }
-          if (hasCause) {
-            if (unreadable) {
-              out.cause = "[Unreadable cause]";
-            } else {
-              seen.add(value);
-              try {
-                out.cause = serializeCause(cause, depth + 1, seen);
-              } finally {
-                seen.delete(value);
-              }
-            }
-          }
-        }
-        return out;
-      }
-    }
-    return toJson(value);
-  }
-
-  function describeError(err: unknown): PageErrorDetails {
-    const e = err && typeof err === "object" ? (err as { name?: unknown; message?: unknown; cause?: unknown }) : undefined;
-    let errorName: string | undefined;
-    try {
-      if (typeof e?.name === "string" && e.name) errorName = e.name;
-    } catch {}
-    let errorMessage: string | undefined;
-    try {
-      if (typeof e?.message === "string" && e.message) errorMessage = e.message;
-    } catch {}
-    const error = errorMessage ?? safeString(err);
-    // Only a top-level AbortError is a platform cancel; a userland AbortError wrapped in ToolExecutionError is a tool failure.
-    const canceled = errorName === "AbortError";
-    let hasCause = false;
-    let rawCause: unknown;
-    let unreadableCause = false;
-    if (e) {
-      try {
-        if ("cause" in e) {
-          rawCause = e.cause;
-          hasCause = rawCause !== undefined;
-        }
-      } catch {
-        hasCause = true;
-        unreadableCause = true;
-      }
-    }
-    return {
-      error,
-      ...(errorName ? { errorName } : {}),
-      ...(hasCause ? { errorCause: unreadableCause ? "[Unreadable cause]" : serializeCause(rawCause) } : {}),
-      canceled,
-    };
-  }
 
   function decodeResult(raw: unknown): unknown {
     if (typeof raw !== "string") return toJson(raw);
@@ -338,7 +220,13 @@ export function installPageApi(): void {
 }
 
 /** `installPageApi` as a script, for `addInitScript()` and for other in-page scripts to build on. */
-export const PAGE_API_SOURCE = `(${installPageApi.toString()})();`;
+export const PAGE_API_SOURCE = `(() => {
+${safeString.toString()}
+${toJsonSafe.toString()}
+${serializeErrorCause.toString()}
+${describeError.toString()}
+(${installPageApi.toString()})({ toJson: toJsonSafe, describeError });
+})();`;
 
 /**
  * Run `fn` in the frame with the page API as its first argument. `fn` is

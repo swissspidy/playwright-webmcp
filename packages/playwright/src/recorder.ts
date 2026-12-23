@@ -144,35 +144,50 @@ export const RECORDER_SOURCE =
       if (reply.errorName) err.name = reply.errorName;
       throw err;
     }
-    if (reply && reply.ok === true) return reply.undefined ? undefined : reply.value;
-    if (reply && reply.__error) throw new Error(reply.__error);
-    return reply === null ? undefined : reply;
+    return reply && reply.undefined ? undefined : reply.value;
   }
-  function wrapExecute(name, execute) {
-    const wrapped = async function (args, options) {
-      const startedAt = Date.now();
-      const impl = mocks[name] ? runMock.bind(null, name) : execute;
-      if (consumeFixtureOption(options) || consumeToken(pendingDirect, name) || consumeToken(pendingProto, name)) {
-        return impl.call(this, args, options);
-      }
-      try {
-        const result = await impl.call(this, args, options);
+  function isSameFrame(tool) {
+    try {
+      return !(tool && typeof tool === "object" && "source" in tool && tool.source !== window);
+    } catch {
+      return true;
+    }
+  }
+  async function recordCall(name, args, run, opts) {
+    const startedAt = Date.now();
+    try {
+      const result = await run();
+      if (!opts.skip) {
+        const encoded = opts.encodeResult ? opts.encodeResult(result) : result === undefined ? undefined : safe(result);
         report({
           kind: "call",
           name,
           args: safe(args),
-          ...(result === undefined ? {} : { result: safe(result) }),
+          ...(encoded === undefined && !opts.keepUndefinedResult ? {} : { result: encoded }),
           startedAt,
           durationMs: Date.now() - startedAt,
           via: "api",
         });
-        return result;
-      } catch (err) {
-        // Inside the callback, a userland AbortError is a normal failure unless the call's AbortSignal actually aborted.
-        const aborted = Boolean(options && options.signal && options.signal.aborted);
-        report({ kind: "call", name, args: safe(args), ...errorFields(err, aborted), startedAt, durationMs: Date.now() - startedAt, via: "api" });
-        throw err;
       }
+      return result;
+    } catch (err) {
+      if (!opts.skip) {
+        const canceled = opts.canceled ? opts.canceled() : undefined;
+        report({ kind: "call", name, args: safe(args), ...errorFields(err, canceled), startedAt, durationMs: Date.now() - startedAt, via: "api" });
+      }
+      throw err;
+    }
+  }
+  function wrapExecute(name, execute) {
+    const wrapped = async function (args, options) {
+      const impl = mocks[name] ? runMock.bind(null, name) : execute;
+      if (consumeFixtureOption(options) || consumeToken(pendingDirect, name) || consumeToken(pendingProto, name)) {
+        return impl.call(this, args, options);
+      }
+      // Inside the callback, a userland AbortError is a normal failure unless the call's AbortSignal actually aborted.
+      return recordCall(name, args, () => impl.call(this, args, options), {
+        canceled: () => Boolean(options && options.signal && options.signal.aborted),
+      });
     };
     wrapped.__webmcpWrapped = true;
     return wrapped;
@@ -186,10 +201,11 @@ export const RECORDER_SOURCE =
   })();
   // Registrations are numbered per document, so a rejection can take back exactly the report it follows.
   const documentId = Math.random().toString(36).slice(2);
+  const frameMeta = () => ({ at: nowMs(), documentId, isTop, timeOrigin, frameUrl: location.href });
   report({ kind: "document", documentId, isTop, timeOrigin, frameUrl: location.href });
   let registrations = 0;
   function reportRegistration(type, name, id) {
-    report({ kind: "registration", type, name, id, at: nowMs(), documentId, isTop, timeOrigin, frameUrl: location.href });
+    report({ kind: "registration", type, name, id, ...frameMeta() });
   }
   function wrapTool(tool) {
     if (tool && typeof tool.execute === "function" && !tool.execute.__webmcpWrapped) {
@@ -240,28 +256,22 @@ export const RECORDER_SOURCE =
     if (!eventsInstalled && typeof target.addEventListener === "function" && ("ontoolactivated" in target || "ontoolcancel" in target)) {
       eventsInstalled = true;
       for (const [event, type] of [["toolactivated", "activated"], ["toolcancel", "canceled"]]) {
-        target.addEventListener(event, (e) => report({ kind: "event", type, name: e && e.toolName, at: nowMs(), documentId, isTop, timeOrigin, frameUrl: location.href }));
+        target.addEventListener(event, (e) => report({ kind: "event", type, name: e && e.toolName, ...frameMeta() }));
       }
     }
     if (origExecuteTool) {
       target.executeTool = async (tool, args, options) => {
         const fromFixture = Boolean(options && options.__playwrightWebmcp);
         const name = typeof tool === "string" ? tool : tool && tool.name;
-        let sameFrame = true;
-        try {
-          if (tool && typeof tool === "object" && "source" in tool && tool.source !== window) sameFrame = false;
-        } catch {}
         let parsedArgs = args;
         if (!fromFixture && typeof args === "string") { try { parsedArgs = JSON.parse(args); } catch { parsedArgs = { raw: args }; } }
-        const startedAt = Date.now();
-        const releaseProto = name && sameFrame ? pushToken(pendingProto, name) : null;
+        const releaseProto = name && isSameFrame(tool) ? pushToken(pendingProto, name) : null;
         try {
-          const result = await origExecuteTool(tool, args, options);
-          if (!fromFixture) report({ kind: "call", name, args: safe(parsedArgs), result: fromExecuteTool(result), startedAt, durationMs: Date.now() - startedAt, via: "api" });
-          return result;
-        } catch (err) {
-          if (!fromFixture) report({ kind: "call", name, args: safe(parsedArgs), ...errorFields(err), startedAt, durationMs: Date.now() - startedAt, via: "api" });
-          throw err;
+          return await recordCall(name, parsedArgs, () => origExecuteTool(tool, args, options), {
+            skip: fromFixture,
+            encodeResult: fromExecuteTool,
+            keepUndefinedResult: true,
+          });
         } finally {
           if (releaseProto) releaseProto();
         }
@@ -294,32 +304,10 @@ export const RECORDER_SOURCE =
         name = this && typeof this.name === "string" ? this.name : undefined;
       } catch {}
       if (!name) return origExecute.call(this, args, callOptions);
-      let sameFrame = true;
+      const releaseProto = isSameFrame(this) ? pushToken(pendingProto, name) : null;
       try {
-        if (this && "source" in this && this.source !== window) sameFrame = false;
-      } catch {}
-      const startedAt = Date.now();
-      const releaseProto = sameFrame ? pushToken(pendingProto, name) : null;
-      try {
-        const result = await origExecute.call(this, args, callOptions);
         // Tool#execute() resolves to a parsed JSON value (not a JSON string), so keep strings verbatim.
-        if (!fromFixture) {
-          report({
-            kind: "call",
-            name,
-            args: safe(args === undefined ? {} : args),
-            ...(result === undefined ? {} : { result: safe(result) }),
-            startedAt,
-            durationMs: Date.now() - startedAt,
-            via: "api",
-          });
-        }
-        return result;
-      } catch (err) {
-        if (!fromFixture) {
-          report({ kind: "call", name, args: safe(args === undefined ? {} : args), ...errorFields(err), startedAt, durationMs: Date.now() - startedAt, via: "api" });
-        }
-        throw err;
+        return await recordCall(name, args === undefined ? {} : args, () => origExecute.call(this, args, callOptions), { skip: fromFixture });
       } finally {
         if (releaseProto) releaseProto();
       }

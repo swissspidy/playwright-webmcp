@@ -12,6 +12,8 @@ import {
   type SmokeRun,
   type ToolSnapshot,
 } from "@swissspidy/webmcp-lint";
+import { describeError } from "./error-utils.js";
+import { safeOrigin, sleep } from "./protocol.js";
 
 export interface SmokeOptions extends GenerateOptions, SmokeBudgets {
   /** Tools to exercise, by name or predicate. */
@@ -54,12 +56,8 @@ function globToRegExp(glob: string): RegExp {
 }
 
 function originOf(url: string): string | undefined {
-  try {
-    const { origin } = new URL(url);
-    return origin === "null" ? undefined : origin;
-  } catch {
-    return undefined;
-  }
+  const origin = safeOrigin(url);
+  return origin === "null" ? undefined : origin;
 }
 
 /** The predicate `ignoreRequests` describes, or undefined when it ignores nothing. */
@@ -126,11 +124,13 @@ export function watchPage(page: Page): SmokeWatch {
     // Bound the round trip so a blocked renderer cannot stall smoke or leave
     // listeners attached after a call returns or times out.
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, SETTLE_MAX_MS);
-    });
     try {
-      await Promise.race([page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0))).catch(() => {}), deadline]);
+      await Promise.race([
+        page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0))).catch(() => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, SETTLE_MAX_MS);
+        }),
+      ]);
     } finally {
       clearTimeout(timer);
       flushCount++;
@@ -156,7 +156,7 @@ export function watchPage(page: Page): SmokeWatch {
           const deadline = Date.now() + SETTLE_MAX_MS;
           for (let count = -1; seen.length !== count && Date.now() < deadline;) {
             count = seen.length;
-            await new Promise((resolve) => setTimeout(resolve, SETTLE_QUIET_MS));
+            await sleep(SETTLE_QUIET_MS);
           }
         } finally {
           context.off("request", onRequest);
@@ -186,122 +186,16 @@ export function watchPage(page: Page): SmokeWatch {
   };
 }
 
-export function safeString(value: unknown): string {
-  try {
-    return String(value);
-  } catch {
-    try {
-      return Object.prototype.toString.call(value);
-    } catch {
-      return "[Unserializable]";
-    }
-  }
-}
-
-function toJsonSafe(value: unknown): unknown {
-  try {
-    return JSON.parse(JSON.stringify(value === undefined ? null : value));
-  } catch {
-    return safeString(value);
-  }
-}
-
-export function serializeErrorCause(value: unknown, depth = 0, seen = new Set<object>()): unknown {
-  if (value === undefined) return undefined;
-  if (value && typeof value === "object") {
-    if (seen.has(value)) return "[Circular]";
-    let tag = "";
-    try {
-      tag = Object.prototype.toString.call(value);
-    } catch {}
-    let isErrorLike = tag === "[object Error]" || tag === "[object DOMException]" || tag === "[object ToolExecutionError]";
-    if (!isErrorLike) {
-      try {
-        const isError = (Error as { isError?: (v: unknown) => boolean }).isError;
-        isErrorLike =
-          value instanceof Error || (typeof DOMException === "function" && value instanceof DOMException) || (typeof isError === "function" && isError(value));
-      } catch {}
-    }
-    if (isErrorLike) {
-      let name = "Error";
-      try {
-        const rawName = (value as { name?: unknown }).name;
-        if (typeof rawName === "string" && rawName) name = rawName;
-      } catch {}
-      let message: string | undefined;
-      try {
-        const rawMessage = (value as { message?: unknown }).message;
-        if (typeof rawMessage === "string") message = rawMessage;
-      } catch {}
-      const out: Record<string, unknown> = {
-        name,
-        message: message !== undefined ? message : safeString(value),
-      };
-      if (depth < 5) {
-        let hasCause = false;
-        let cause: unknown;
-        let unreadable = false;
-        try {
-          if ("cause" in value) {
-            cause = (value as { cause?: unknown }).cause;
-            hasCause = cause !== undefined;
-          }
-        } catch {
-          hasCause = true;
-          unreadable = true;
-        }
-        if (hasCause) {
-          if (unreadable) {
-            out.cause = "[Unreadable cause]";
-          } else {
-            seen.add(value);
-            try {
-              out.cause = serializeErrorCause(cause, depth + 1, seen);
-            } finally {
-              seen.delete(value);
-            }
-          }
-        }
-      }
-      return out;
-    }
-  }
-  return toJsonSafe(value);
-}
-
 function extractSmokeError(err: unknown): { error: string; errorName?: string; errorCause?: unknown; unserializableResult?: boolean } {
-  const e = err && typeof err === "object" ? (err as { name?: unknown; message?: unknown; cause?: unknown; unserializableResult?: unknown }) : undefined;
-  let errorName: string | undefined;
-  try {
-    if (typeof e?.name === "string" && e.name && e.name !== "Error") errorName = e.name;
-  } catch {}
-  let errorMessage: string | undefined;
-  try {
-    if (typeof e?.message === "string" && e.message) errorMessage = e.message;
-  } catch {}
-  const error = errorMessage ?? safeString(err);
+  const { error, errorName, errorCause } = describeError(err, false, true);
   let unserializableResult = false;
   try {
-    unserializableResult = e?.unserializableResult === true;
+    unserializableResult = Boolean(err && typeof err === "object" && (err as { unserializableResult?: unknown }).unserializableResult === true);
   } catch {}
-  let hasCause = false;
-  let rawCause: unknown;
-  let unreadableCause = false;
-  if (e) {
-    try {
-      if ("cause" in e) {
-        rawCause = e.cause;
-        hasCause = rawCause !== undefined;
-      }
-    } catch {
-      hasCause = true;
-      unreadableCause = true;
-    }
-  }
   return {
     error,
     ...(errorName ? { errorName } : {}),
-    ...(hasCause ? { errorCause: unreadableCause ? "[Unreadable cause]" : serializeErrorCause(rawCause) } : {}),
+    ...(errorCause !== undefined ? { errorCause } : {}),
     ...(unserializableResult ? { unserializableResult: true } : {}),
   };
 }

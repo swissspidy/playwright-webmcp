@@ -135,17 +135,10 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
   }
 
   function hasLabel(el: Element): boolean {
-    const aria = el.getAttribute("aria-label");
-    if (aria?.trim()) return true;
-    const labelledBy = el.getAttribute("aria-labelledby");
-    if (labelledBy) {
-      const hasTarget = labelledBy.split(/\s+/).some((id) => Boolean(id && document.getElementById(id)?.textContent?.trim()));
-      if (hasTarget) return true;
-    }
+    if (labelText(el)) return true;
     if (el.closest("label")) return true;
     const id = el.getAttribute("id");
-    if (id && document.querySelector(`label[for="${CSS.escape(id)}"]`)) return true;
-    return false;
+    return Boolean(id && document.querySelector(`label[for="${CSS.escape(id)}"]`));
   }
 
   function describeForm(form: HTMLFormElement) {

@@ -29,13 +29,16 @@ import {
   type ToolSnapshot,
 } from "@swissspidy/webmcp-lint";
 import { CdpCollector, DEFAULT_CALL_TIMEOUT_MS } from "./cdp.js";
+import { describeError, reconstructError } from "./error-utils.js";
 import { ObservationStore } from "./observations.js";
 import { inPage } from "./page-api.js";
 import { PromptApiHarness } from "./prompt-api.js";
-import { canonicalJson, decodeCdpOutput } from "./protocol.js";
+import { canonicalJson, createDebug, decodeCdpOutput, sleep } from "./protocol.js";
 import { RECORDER_SOURCE, WAIT_TRACKER_SOURCE } from "./recorder.js";
-import { runSmoke, safeString, serializeErrorCause, watchPage, type SmokeOptions, type SmokeRunReport } from "./smoke.js";
+import { runSmoke, watchPage, type SmokeOptions, type SmokeRunReport } from "./smoke.js";
 import { collectInFrame, collectSnapshot } from "./snapshot.js";
+
+const debugCall = createDebug("call");
 
 export interface WebMCPOptions {
   /** Record tool executions triggered from inside the page. */
@@ -145,36 +148,13 @@ export class WebMCP {
           const result = await entry.impl(args ?? {});
           return JSON.stringify(result === undefined ? { ok: true, undefined: true } : { ok: true, value: result });
         } catch (err) {
-          const e = err && typeof err === "object" ? (err as { name?: unknown; message?: unknown; cause?: unknown }) : undefined;
-          let errorName: string | undefined;
-          try {
-            if (typeof e?.name === "string" && e.name && e.name !== "Error") errorName = e.name;
-          } catch {}
-          let errorMessage: string | undefined;
-          try {
-            if (typeof e?.message === "string") errorMessage = e.message;
-          } catch {}
-          const error = errorMessage !== undefined ? errorMessage : safeString(err);
-          const payload: Record<string, unknown> = { ok: false, error };
-          if (errorName) payload.errorName = errorName;
-          if (e) {
-            let hasCause = false;
-            let rawCause: unknown;
-            let unreadableCause = false;
-            try {
-              if ("cause" in e) {
-                rawCause = e.cause;
-                hasCause = rawCause !== undefined;
-              }
-            } catch {
-              hasCause = true;
-              unreadableCause = true;
-            }
-            if (hasCause) {
-              payload.errorCause = unreadableCause ? "[Unreadable cause]" : serializeErrorCause(rawCause);
-            }
-          }
-          return JSON.stringify(payload);
+          const { error, errorName, errorCause } = describeError(err, true, true);
+          return JSON.stringify({
+            ok: false,
+            error,
+            ...(errorName ? { errorName } : {}),
+            ...(errorCause !== undefined ? { errorCause } : {}),
+          });
         }
       });
       await this.page.addInitScript(RECORDER_SOURCE);
@@ -265,20 +245,21 @@ export class WebMCP {
           : () => implementation.result;
     const prev = this.mocks.get(name);
     let entry: { impl: (args: Record<string, unknown>) => unknown | Promise<unknown>; frame: Frame } | undefined;
+    const installOn = async (frame: Frame) => {
+      entry = { impl, frame };
+      this.mocks.set(name, entry);
+      await frame.evaluate((toolName) => (window as unknown as Record<string, any>).__webmcpInstallMock(toolName), name);
+    };
     try {
       const owner = knownOwner ?? (await this.ownerFrame(name));
-      entry = { impl, frame: owner };
-      this.mocks.set(name, entry);
       try {
-        await owner.evaluate((toolName) => (window as unknown as Record<string, any>).__webmcpInstallMock(toolName), name);
+        await installOn(owner);
       } catch (err) {
         if (!knownOwner) throw err;
         // Cached owner frame may have navigated or detached while an earlier mock installed; re-resolve once.
         const freshOwner = await this.ownerFrame(name);
         if (freshOwner === owner) throw err;
-        entry = { impl, frame: freshOwner };
-        this.mocks.set(name, entry);
-        await freshOwner.evaluate((toolName) => (window as unknown as Record<string, any>).__webmcpInstallMock(toolName), name);
+        await installOn(freshOwner);
       }
     } catch (err) {
       if (entry && this.mocks.get(name) === entry) {
@@ -331,11 +312,7 @@ export class WebMCP {
           const key = canonicalJson(args ?? {});
           const hit = entries.find((e) => e.key === key)?.call ?? (options.strict ? undefined : entries[0].call);
           if (!hit) throw new Error(`No recording of ${name} for arguments ${key}`);
-          if (hit.error !== undefined) {
-            const err = new Error(hit.error, hit.errorCause !== undefined ? { cause: hit.errorCause } : undefined);
-            if (hit.errorName) err.name = hit.errorName;
-            throw err;
-          }
+          if (hit.error !== undefined) throw reconstructError(hit.error, { name: hit.errorName, cause: hit.errorCause });
           return hit.result;
         },
         owners.get(name),
@@ -388,9 +365,14 @@ export class WebMCP {
     return renderToolDocs(await this.contract(), { calls: this.calls(), url: this.page.url(), title: options.title });
   }
 
-  private async ownerFrames(): Promise<Map<string, Frame>> {
+  private async collectAllFrames(timeoutMs?: number) {
     const frames = this.page.frames();
-    const results = await Promise.all(frames.map((f) => collectInFrame(f)));
+    const results = await Promise.all(frames.map((f) => collectInFrame(f, timeoutMs)));
+    return { frames, results };
+  }
+
+  private async ownerFrames(): Promise<Map<string, Frame>> {
+    const { frames, results } = await this.collectAllFrames();
     const owners = new Map<string, Frame>();
     for (let i = 0; i < frames.length; i++) {
       for (const t of results[i]?.tools ?? []) if (!owners.has(t.name)) owners.set(t.name, frames[i]);
@@ -516,7 +498,7 @@ export class WebMCP {
           return await this.callOnce<T>(name, args, options.via ?? "fixture", signal, options.callTimeoutMs);
         } catch (err) {
           if (!(err instanceof ToolNotFoundError) || Date.now() >= deadline) throw err;
-          await new Promise((resolve) => setTimeout(resolve, 100));
+          await sleep(100);
         }
       }
     } finally {
@@ -546,7 +528,7 @@ export class WebMCP {
         throw new Error(
           `No pending call of "${name}" to cancel within ${timeoutMs} ms${this.cdp?.enabled ? "" : " (without the CDP WebMCP domain only calls made through webmcp.call() can be canceled)"}`,
         );
-      if (!this.cdp?.enabled) await new Promise((resolve) => setTimeout(resolve, 25));
+      if (!this.cdp?.enabled) await sleep(25);
     }
   }
 
@@ -616,10 +598,7 @@ export class WebMCP {
     signal?: AbortSignal,
     callTimeoutMs = DEFAULT_CALL_TIMEOUT_MS,
   ): Promise<T> {
-    if (process.env.WEBMCP_DEBUG)
-      console.error(
-        `[webmcp call ${new Date().toISOString().slice(11, 23)}] ${name} via=${via} cdp=${Boolean(this.cdp?.enabled && this.cdp.find(name))} url=${this.page.url()}`,
-      );
+    debugCall(`${name} via=${via} cdp=${Boolean(this.cdp?.enabled && this.cdp.find(name))} url=${this.page.url()}`);
     if (signal?.aborted) throw new ToolCanceledError(`Tool "${name}" was canceled before it started`);
     if (this.cdp?.enabled && this.cdp.find(name)) {
       const outcome = await this.cdp.invoke(name, args, undefined, callTimeoutMs, via, signal);
@@ -627,8 +606,7 @@ export class WebMCP {
       if (!outcome.ok) throw new Error(`Tool "${name}" failed: ${outcome.error}`);
       return decodeCdpOutput(outcome.result) as T;
     }
-    const frames = this.page.frames();
-    const results = await Promise.all(frames.map((f) => collectInFrame(f)));
+    const { frames, results } = await this.collectAllFrames();
     const owner = frames.find((_f, i) => results[i]?.tools.some((t) => t.name === name));
     if (!owner) {
       const problems = results
@@ -690,15 +668,11 @@ export class WebMCP {
     this.observations.recordObserved(entry, true);
     if (!outcome.ok && outcome.canceled) throw new ToolCanceledError(`Tool "${name}" was canceled: ${outcome.error}`);
     if (!outcome.ok) {
-      const err = new Error(
-        `Tool "${name}" failed: ${outcome.error}`,
-        outcome.errorCause !== undefined ? { cause: outcome.errorCause } : undefined,
-      ) as Error & {
-        unserializableResult?: boolean;
-      };
-      if (outcome.errorName) err.name = outcome.errorName;
-      if (outcome.unserializableResult) err.unserializableResult = true;
-      throw err;
+      throw reconstructError(`Tool "${name}" failed: ${outcome.error}`, {
+        name: outcome.errorName,
+        cause: outcome.errorCause,
+        unserializableResult: outcome.unserializableResult,
+      });
     }
     return outcome.result as T;
   }
@@ -737,8 +711,7 @@ export class WebMCP {
       return counts.reduce((sum, n) => sum + n, 0);
     };
     const key = async () => {
-      const frames = this.page.frames();
-      const results = await Promise.all(frames.map((f) => collectInFrame(f, this.cdp?.enabled ? 1000 : 3000)));
+      const { results } = await this.collectAllFrames(this.cdp?.enabled ? 1000 : 3000);
       // The browser's registry counts too: a registration it has reported that a frame's getTools() has not caught up with is still a change.
       const registry = this.cdp?.enabled
         ? this.cdp
@@ -750,7 +723,7 @@ export class WebMCP {
     };
     let previous = await key();
     while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, quietMs));
+      await sleep(quietMs);
       const [next, waiting] = await Promise.all([key(), pendingWaits()]);
       if (waiting === 0 && next === previous) return;
       previous = next;

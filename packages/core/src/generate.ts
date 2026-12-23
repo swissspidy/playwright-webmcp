@@ -61,27 +61,13 @@ function sampleNumber(schema: JsonSchema, integer: boolean): number {
   const maxVal = typeof schema.maximum === "number" ? (schema.maximum as number) : undefined;
   const exMaxVal = typeof schema.exclusiveMaximum === "number" ? (schema.exclusiveMaximum as number) : undefined;
 
-  // Combine inclusive and exclusive bounds into the strictest lower and upper constraints.
-  const lo =
-    minVal !== undefined && exMinVal !== undefined
-      ? exMinVal >= minVal
-        ? { value: exMinVal, exclusive: true }
-        : { value: minVal, exclusive: false }
-      : minVal !== undefined
-        ? { value: minVal, exclusive: false }
-        : exMinVal !== undefined
-          ? { value: exMinVal, exclusive: true }
-          : undefined;
-  const hi =
-    maxVal !== undefined && exMaxVal !== undefined
-      ? exMaxVal <= maxVal
-        ? { value: exMaxVal, exclusive: true }
-        : { value: maxVal, exclusive: false }
-      : maxVal !== undefined
-        ? { value: maxVal, exclusive: false }
-        : exMaxVal !== undefined
-          ? { value: exMaxVal, exclusive: true }
-          : undefined;
+  const pickBound = (inc: number | undefined, exc: number | undefined, excWins: (e: number, i: number) => boolean) => {
+    if (inc === undefined) return exc === undefined ? undefined : { value: exc, exclusive: true };
+    if (exc === undefined) return { value: inc, exclusive: false };
+    return excWins(exc, inc) ? { value: exc, exclusive: true } : { value: inc, exclusive: false };
+  };
+  const lo = pickBound(minVal, exMinVal, (e, i) => e >= i);
+  const hi = pickBound(maxVal, exMaxVal, (e, i) => e <= i);
 
   if (integer) {
     const minInt = lo ? (lo.exclusive ? Math.floor(lo.value) + 1 : Math.ceil(lo.value)) : undefined;

@@ -7,12 +7,12 @@
  * so the collector can be unit tested with a scripted session.
  */
 import type { RecordedCall } from "@swissspidy/webmcp-lint";
-import { decodeCdpOutput } from "./protocol.js";
+import { createDebug, decodeCdpOutput, sleep } from "./protocol.js";
 
 /** Default time to wait for a tool invocation to respond once started. */
 export const DEFAULT_CALL_TIMEOUT_MS = 30_000;
 
-const debug = process.env.WEBMCP_DEBUG ? (...args: unknown[]) => console.error(`[webmcp cdp ${new Date().toISOString().slice(11, 23)}]`, ...args) : () => {};
+const debug = createDebug("cdp");
 
 export interface CdpLikeSession {
   send(method: string, params?: Record<string, unknown>): Promise<any>;
@@ -47,27 +47,12 @@ interface Pending {
   frameId: string;
   input: Record<string, unknown>;
   startedAt: number;
-  /** The invoke() call that started this invocation, when it was ours. */
-  ticket?: Ticket;
 }
 
-/**
- * One invoke() call. Created before WebMCP.invokeTool is sent because the
- * browser can deliver toolInvoked and toolResponded in the same chunk as the
- * command's response, in which case the events are dispatched before the
- * response's promise continuation runs.
- */
 interface Ticket {
-  name: string;
   via: "fixture" | "agent";
-  invocationId?: string;
-  /** True once the command response has named the invocation id this ticket belongs to. */
-  confirmed: boolean;
-  outcome?: Outcome;
-  /** A completed call recorded while the claim was still provisional. */
-  held?: RecordedCall;
-  resolve?: (outcome: Outcome) => void;
-  reject?: (err: Error) => void;
+  resolve: (outcome: Outcome) => void;
+  reject: (err: Error) => void;
 }
 
 export interface CdpCollectorOptions {
@@ -93,19 +78,17 @@ function keyOf(frameId: string, name: string): string {
 export class CdpCollector {
   private readonly tools = new Map<string, CdpTool>();
   private readonly pending = new Map<string, Pending>();
-  /** invoke() calls whose invocation id is not known yet, per tool name, oldest first. */
-  private readonly waiting = new Map<string, Ticket[]>();
-  /** All invoke() calls for a tool whose WebMCP.invokeTool command response has not settled yet. */
-  private readonly unconfirmed = new Map<string, Set<Ticket>>();
-  /** invoke() calls by invocation id. */
+  /** Confirmed invoke() calls awaiting toolResponded, keyed by invocation id. */
   private readonly tickets = new Map<string, Ticket>();
+  /** Count of invoke() calls per tool name still awaiting their WebMCP.invokeTool reply. */
+  private readonly inFlightByTool = new Map<string, number>();
+  /** Reject callbacks for invoke() calls still awaiting their WebMCP.invokeTool reply (used by disable()). */
+  private readonly inFlightRejects = new Set<(err: Error) => void>();
   /**
-   * Completed calls provisionally held by one unconfirmed invoke() and released while another
-   * concurrent invoke() for the same tool was still awaiting its command response.
+   * Completed calls that finished while at least one invoke() for the same tool was still
+   * awaiting its invocationId; claimed once that command replies or flushed as agent calls.
    */
-  private readonly held = new Map<string, { call: RecordedCall; outcome: Outcome }>();
-  /** Outcomes of recent invocations, so an invoke() that learns its id late can still find its response. */
-  private readonly recent = new Map<string, Outcome>();
+  private readonly parked = new Map<string, { call: RecordedCall; outcome: Outcome }>();
   private readonly cleanup: Array<() => void> = [];
   private frameUrls = new Map<string, string>();
   enabled = false;
@@ -160,19 +143,18 @@ export class CdpCollector {
     this.enabled = false;
     for (const off of this.cleanup.splice(0)) off();
     const err = new Error("CDP collector disabled");
-    const confirmedIds = [...this.tickets.entries()].filter(([, t]) => t.confirmed && !t.outcome).map(([id]) => id);
-    const unconfirmed = [...this.unconfirmed.values()].flatMap((set) => [...set]);
-    const active = new Set<Ticket>([...this.tickets.values(), ...unconfirmed]);
+    const confirmedIds = [...this.tickets.keys()];
+    const activeTickets = [...this.tickets.values()];
+    const pendingRejects = [...this.inFlightRejects];
+    const parkedEntries = [...this.parked.values()];
     this.tickets.clear();
     this.pending.clear();
-    this.waiting.clear();
-    this.unconfirmed.clear();
-    for (const ticket of unconfirmed) this.release(ticket);
-    for (const [id, entry] of this.held) {
-      this.held.delete(id);
-      this.options.onCall?.({ ...entry.call, via: "agent" }, { ours: false });
-    }
-    for (const ticket of active) ticket.reject?.(err);
+    this.inFlightByTool.clear();
+    this.inFlightRejects.clear();
+    this.parked.clear();
+    for (const entry of parkedEntries) this.options.onCall?.({ ...entry.call, via: "agent" }, { ours: false });
+    for (const ticket of activeTickets) ticket.reject(err);
+    for (const rejectSend of pendingRejects) rejectSend(err);
     if (confirmedIds.length) {
       let cancelTimer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
@@ -227,11 +209,10 @@ export class CdpCollector {
 
   /**
    * Invoke a tool through the browser and wait for its response event.
-   * A ticket is queued under the tool's name before the command is sent, so
-   * the toolInvoked event can claim it whether it arrives before or after the
-   * command's response. A claim made before the response is provisional: the
-   * response's invocation id confirms it, or hands the claimed invocation
-   * back as someone else's.
+   * While `WebMCP.invokeTool` is awaiting its `invocationId` reply, any
+   * completions for the same tool are parked by `invocationId` so events
+   * delivered ahead of the reply (or across concurrent invokes) resolve
+   * cleanly without guessing ownership.
    */
   async invoke(
     name: string,
@@ -245,16 +226,11 @@ export class CdpCollector {
     if (!tool) throw new Error(`CDP collector knows no tool named "${name}"`);
     signal?.throwIfAborted();
     const deadline = Date.now() + timeoutMs;
-    const ticket: Ticket = { name, via, confirmed: false };
-    const queue = this.waiting.get(name) ?? [];
-    queue.push(ticket);
-    this.waiting.set(name, queue);
-    const inFlightUnconfirmed = this.unconfirmed.get(name) ?? new Set();
-    inFlightUnconfirmed.add(ticket);
-    this.unconfirmed.set(name, inFlightUnconfirmed);
+    this.inFlightByTool.set(name, (this.inFlightByTool.get(name) ?? 0) + 1);
     const sent = this.session.send("WebMCP.invokeTool", { frameId: tool.frameId, toolName: name, input });
-    let invocationId: string;
     debug("invoke ->", name, tool.frameId, JSON.stringify(input));
+
+    let invocationId: string;
     try {
       ({ invocationId } = await new Promise<{ invocationId: string }>((resolve, reject) => {
         let done = false;
@@ -262,19 +238,19 @@ export class CdpCollector {
           if (done) return;
           done = true;
           clearTimeout(sendTimer);
-          ticket.reject = undefined;
+          this.inFlightRejects.delete(onAbortSend);
           fn();
         };
+        const onAbortSend = (err: Error) => finish(() => reject(err));
+        this.inFlightRejects.add(onAbortSend);
         const sendTimer = setTimeout(() => {
           finish(() => reject(new Error(`Tool "${name}" did not respond within ${timeoutMs} ms`)));
         }, timeoutMs);
-        ticket.reject = (err) => finish(() => reject(err));
         sent.then(
           (res) => finish(() => resolve(res)),
           (err) => finish(() => reject(err)),
         );
       }));
-      debug("invoke <-", name, invocationId, ticket.outcome ? "already responded" : ticket.invocationId ? "claimed" : "awaiting events");
     } catch (err) {
       debug("invoke failed", name, String((err as Error)?.message));
       void sent.then(
@@ -283,51 +259,27 @@ export class CdpCollector {
         },
         () => {},
       );
-      this.dropUnconfirmed(ticket);
-      this.unqueue(ticket);
-      this.release(ticket);
-      this.flushHeldFor(name);
+      this.finishInFlight(name);
       throw err;
     }
-    this.dropUnconfirmed(ticket);
-    this.unqueue(ticket);
+
     if (!this.enabled) {
-      this.release(ticket);
-      this.flushHeldFor(name);
+      this.finishInFlight(name);
       void this.cancelInvocation(invocationId);
       throw new Error("CDP collector disabled");
     }
-    if (ticket.invocationId !== undefined && ticket.invocationId !== invocationId) {
-      // The events that claimed this ticket belonged to another invocation of the same tool
-      // (another concurrent invoke(), another client's, or the browser's own agent) that landed first.
-      debug("invoke rebinding", name, "claimed", ticket.invocationId, "actual", invocationId);
-      this.release(ticket);
+
+    const done = this.parked.get(invocationId);
+    if (done) this.parked.delete(invocationId);
+    this.finishInFlight(name);
+    debug("invoke <-", name, invocationId, done ? "already responded" : "awaiting events");
+
+    if (done) {
+      this.options.onCall?.({ ...done.call, via }, { ours: true });
+      return done.outcome;
     }
-    // If another unconfirmed concurrent invoke() provisionally claimed OUR invocationId, take it over cleanly.
-    const other = this.tickets.get(invocationId);
-    if (other && other !== ticket && !other.confirmed) {
-      ticket.invocationId = invocationId;
-      if (other.held) ticket.held = { ...other.held, via: ticket.via };
-      if (other.outcome) ticket.outcome = other.outcome;
-      other.invocationId = undefined;
-      other.held = undefined;
-      other.outcome = undefined;
-      const inFlight = this.pending.get(invocationId);
-      if (inFlight) inFlight.ticket = ticket;
-      this.tickets.set(invocationId, ticket);
-    }
-    // If another ticket already released a completed call for our invocationId into `held`, claim it now.
-    const parked = this.held.get(invocationId);
-    if (parked && ticket.invocationId === undefined) {
-      this.held.delete(invocationId);
-      ticket.invocationId = invocationId;
-      ticket.held = { ...parked.call, via: ticket.via };
-      ticket.outcome = parked.outcome;
-    }
-    this.flushHeldFor(name);
-    ticket.confirmed = true;
+
     // Cancel through the browser, as an agent would; the tool's own signal aborts and toolcancel fires.
-    // Once the invocation settles or times out (which cancels it), detach the listener.
     let detach = () => {};
     if (signal) {
       const cancel = () => void this.cancelInvocation(invocationId);
@@ -337,27 +289,21 @@ export class CdpCollector {
         detach = () => signal.removeEventListener("abort", cancel);
       }
     }
-    const settled = (outcome: Outcome) => {
-      detach();
-      return outcome;
-    };
-    if (ticket.held) {
-      this.options.onCall?.(ticket.held, { ours: true });
-      ticket.held = undefined;
-    }
-    if (ticket.outcome) return settled(ticket.outcome);
-    if (ticket.invocationId === undefined) {
-      this.unqueue(ticket);
-      // The response for our id may already have gone by while the ticket was bound elsewhere.
-      const done = this.recent.get(invocationId);
-      if (done) return settled(done);
-      const inFlight = this.pending.get(invocationId);
-      if (inFlight) inFlight.ticket = ticket;
-      // Otherwise the events have not arrived yet; bind the ticket to the id so they find it.
-      ticket.invocationId = invocationId;
-      this.tickets.set(invocationId, ticket);
-    }
+
     return new Promise((resolve, reject) => {
+      const ticket: Ticket = {
+        via,
+        resolve: (outcome) => {
+          clearTimeout(timer);
+          detach();
+          resolve(outcome);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          detach();
+          reject(err);
+        },
+      };
       const timer = setTimeout(
         () => {
           if (this.tickets.get(invocationId) === ticket) this.tickets.delete(invocationId);
@@ -368,16 +314,7 @@ export class CdpCollector {
         },
         Math.max(0, deadline - Date.now()),
       );
-      ticket.resolve = (outcome) => {
-        clearTimeout(timer);
-        resolve(settled(outcome));
-      };
-      ticket.reject = (err) => {
-        clearTimeout(timer);
-        detach();
-        reject(err);
-      };
-      if (ticket.outcome) ticket.resolve(ticket.outcome);
+      this.tickets.set(invocationId, ticket);
     });
   }
 
@@ -403,58 +340,22 @@ export class CdpCollector {
       const ids = [...this.pending].filter(([, p]) => p.name === name).map(([id]) => id);
       if (ids.length) return (await Promise.all(ids.map((id) => this.cancelInvocation(id)))).filter(Boolean).length;
       if (Date.now() >= deadline) return 0;
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await sleep(25);
     }
   }
 
-  private dropUnconfirmed(ticket: Ticket): void {
-    const set = this.unconfirmed.get(ticket.name);
-    if (!set) return;
-    set.delete(ticket);
-    if (!set.size) this.unconfirmed.delete(ticket.name);
-  }
-
-  /** Emit any parked completed calls for a tool once no unconfirmed invoke() can still claim them. */
-  private flushHeldFor(name: string): void {
-    if ((this.unconfirmed.get(name)?.size ?? 0) > 0) return;
-    for (const [id, entry] of [...this.held]) {
+  private finishInFlight(name: string): void {
+    const remaining = (this.inFlightByTool.get(name) ?? 0) - 1;
+    if (remaining > 0) {
+      this.inFlightByTool.set(name, remaining);
+      return;
+    }
+    this.inFlightByTool.delete(name);
+    for (const [id, entry] of [...this.parked]) {
       if (entry.call.name !== name) continue;
-      this.held.delete(id);
+      this.parked.delete(id);
       this.options.onCall?.({ ...entry.call, via: "agent" }, { ours: false });
     }
-  }
-
-  /** Undo a provisional claim: the invocation the ticket took was not ours after all. */
-  private release(ticket: Ticket): void {
-    const id = ticket.invocationId;
-    if (id === undefined) return;
-    const claimed = this.pending.get(id);
-    if (claimed?.ticket === ticket) claimed.ticket = undefined;
-    if (this.tickets.get(id) === ticket) this.tickets.delete(id);
-    if (ticket.held) {
-      if ((this.unconfirmed.get(ticket.name)?.size ?? 0) > 0 && ticket.outcome) {
-        // Another concurrent invoke() for this tool may own this invocationId; hold until it confirms.
-        this.held.set(id, { call: ticket.held, outcome: ticket.outcome });
-      } else {
-        this.options.onCall?.({ ...ticket.held, via: "agent" }, { ours: false });
-      }
-    }
-    ticket.invocationId = undefined;
-    ticket.outcome = undefined;
-    ticket.held = undefined;
-  }
-
-  private remember(invocationId: string, outcome: Outcome): void {
-    this.recent.set(invocationId, outcome);
-    while (this.recent.size > 100) this.recent.delete(this.recent.keys().next().value!);
-  }
-
-  private unqueue(ticket: Ticket): void {
-    const queue = this.waiting.get(ticket.name);
-    if (!queue) return;
-    const at = queue.indexOf(ticket);
-    if (at >= 0) queue.splice(at, 1);
-    if (!queue.length) this.waiting.delete(ticket.name);
   }
 
   private onToolsAdded(params: { tools: any[] }) {
@@ -478,23 +379,11 @@ export class CdpCollector {
   }
 
   private onToolInvoked(params: { toolName: string; frameId: string; invocationId: string; input: unknown }) {
-    let ticket = this.tickets.get(params.invocationId);
-    if (!ticket) {
-      // Events beat the command response: the oldest invoke() waiting on this tool is the one.
-      const claimed = this.waiting.get(params.toolName)?.shift();
-      if (claimed) {
-        if (!this.waiting.get(params.toolName)?.length) this.waiting.delete(params.toolName);
-        claimed.invocationId = params.invocationId;
-        this.tickets.set(params.invocationId, claimed);
-        ticket = claimed;
-      }
-    }
     this.pending.set(params.invocationId, {
       name: params.toolName,
       frameId: params.frameId,
       input: parseInput(params.input),
       startedAt: Date.now(),
-      ticket,
     });
   }
 
@@ -508,16 +397,13 @@ export class CdpCollector {
     const entry = this.pending.get(params.invocationId);
     if (!entry) return;
     this.pending.delete(params.invocationId);
-    const ticket = entry.ticket;
-    // Keep provisional ticket mapped until confirmation only if it hasn't confirmed yet?
-    // Delete the ticket mapping once settled unless another concurrent ticket may still steal it via `held`.
-    if (this.tickets.get(params.invocationId) === ticket) this.tickets.delete(params.invocationId);
+    const ticket = this.tickets.get(params.invocationId);
+    if (ticket) this.tickets.delete(params.invocationId);
     const ok = params.status === "Completed";
     const canceled = params.status === "Canceled";
     const error = ok ? undefined : params.errorText || params.exception?.description || params.status;
     const output = decodeCdpOutput(params.output);
     const outcome: Outcome = { ok, result: output, error, ...(canceled ? { canceled } : {}) };
-    this.remember(params.invocationId, outcome);
     const call: RecordedCall = {
       name: entry.name,
       args: entry.input,
@@ -528,22 +414,13 @@ export class CdpCollector {
       ...(ok ? { result: output } : { error }),
       ...(canceled ? { canceled } : {}),
     };
-    // A provisional claim is reported once the command response confirms whose invocation it was.
-    if (ticket && !ticket.confirmed) {
-      ticket.held = call;
-      ticket.outcome = outcome;
-      // Keep the ticket discoverable by invocationId while unconfirmed so a concurrent owner can steal it.
-      this.tickets.set(params.invocationId, ticket);
-    } else if (!ticket && (this.unconfirmed.get(entry.name)?.size ?? 0) > 0) {
-      // Another concurrent invoke() for this tool is still waiting for its command reply (e.g. after
-      // a provisional ticket takeover); hold until that command confirms or all unconfirmed finish.
-      this.held.set(params.invocationId, { call, outcome });
+    if (ticket) {
+      this.options.onCall?.(call, { ours: true });
+      ticket.resolve(outcome);
+    } else if ((this.inFlightByTool.get(entry.name) ?? 0) > 0) {
+      this.parked.set(params.invocationId, { call, outcome });
     } else {
-      this.options.onCall?.(call, { ours: Boolean(ticket) });
-      if (ticket) {
-        ticket.outcome = outcome;
-        ticket.resolve?.(outcome);
-      }
+      this.options.onCall?.(call, { ours: false });
     }
   }
 }

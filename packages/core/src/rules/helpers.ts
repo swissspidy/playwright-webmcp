@@ -8,6 +8,12 @@ export function finding(rule: Pick<Rule, "id" | "severity">, message: string, ex
   return { ruleId: rule.id, severity: rule.severity, message, ...extra };
 }
 
+export function countBySeverity(findings: ReadonlyArray<Pick<Finding, "severity">>): Record<Severity, number> {
+  const counts: Record<Severity, number> = { error: 0, warning: 0, info: 0 };
+  for (const f of findings) counts[f.severity]++;
+  return counts;
+}
+
 export function forEachTool(ctx: RuleContext, fn: (tool: ToolSnapshot) => Finding[]): Finding[] {
   return ctx.snapshot.tools.flatMap(fn);
 }
