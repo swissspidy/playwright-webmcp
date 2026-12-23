@@ -69,7 +69,7 @@ export async function collectFrame(options: { getToolsTimeoutMs?: number } = {})
     if (decl) matchedForms.add(decl);
     // A ToolManagerTool registered without naturalLanguageProperties is exposed to documents only:
     // the spec sets description/title to "" and inputSchema/outputSchema/annotations to null.
-    const isNonNlp = Boolean(tm) && !decl && t.description === "" && !t.title && t.inputSchema === null && t.outputSchema === null && t.annotations === null;
+    const isNonNlp = Boolean(tm) && !decl && t.description === "" && !t.title && t.inputSchema == null && t.outputSchema == null && t.annotations == null;
     tools.push({
       name: String(t.name ?? ""),
       title: typeof t.title === "string" && t.title ? t.title : undefined,

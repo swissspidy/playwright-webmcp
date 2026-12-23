@@ -24,6 +24,7 @@ export const descriptionLength = defineRule({
     const min = opt(ctx, "min", 20);
     const max = opt(ctx, "max", 600);
     return forEachTool(ctx, (tool) => {
+      if (!isAgentTool(tool)) return [];
       const len = (tool.description ?? "").trim().length;
       if (!len) return [];
       if (len < min)
@@ -104,6 +105,7 @@ export const descriptionWhenToUse = defineRule({
   enabled: false,
   check: (ctx) =>
     forEachTool(ctx, (tool) => {
+      if (!isAgentTool(tool)) return [];
       const text = (tool.description ?? "").trim();
       if (!text || WHEN_TO_USE.test(text)) return [];
       return [

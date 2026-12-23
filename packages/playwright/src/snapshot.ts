@@ -142,15 +142,19 @@ export async function collectSnapshot(page: Page, cdp: CdpCollector | undefined)
     for (const tool of snapshot.tools) {
       const frameTools = indexed.byFrameIndex[tool.frame];
       const frameId = indexed.frameIds[tool.frame];
-      // Only fall back to cross-frame name lookup when this Playwright frame has no mapped CDP frame id.
+      // Only fall back to cross-frame name lookup when this Playwright frame has no mapped CDP frame id,
+      // and never for document-only tools (which are not exposed to the agent registry and could match another frame).
       const frameMatch = frameTools.find((c) => c.name === tool.name);
-      const native = frameMatch ?? (frameId === undefined ? cdp.find(tool.name) : undefined);
+      const native = frameMatch ?? (frameId === undefined && tool.hasNaturalLanguageProperties !== false ? cdp.find(tool.name) : undefined);
       if (!native) continue;
       const declarative = native.backendNodeId !== undefined;
       if (native.location) tool.location = native.location;
       if (native.annotations && !tool.annotations) tool.annotations = normalizeCdpAnnotations(native.annotations, declarative);
       if (frameMatch?.outputSchema != null && tool.outputSchema === undefined) tool.outputSchema = frameMatch.outputSchema;
       if (declarative && tool.source !== "declarative") tool.source = "declarative";
+      if (tool.hasNaturalLanguageProperties === false && (declarative || tool.outputSchema != null || tool.annotations || Boolean(frameMatch?.description))) {
+        delete tool.hasNaturalLanguageProperties;
+      }
     }
   }
   return snapshot;

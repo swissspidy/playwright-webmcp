@@ -35,7 +35,7 @@ export const similarDescriptions = defineRule({
   check: (ctx) => {
     const threshold = opt(ctx, "threshold", 0.7);
     const similarity = opt<SimilarityFn>(ctx, "similarity", lexicalSimilarity);
-    const tools = ctx.snapshot.tools.filter((t) => t.description?.trim());
+    const tools = ctx.snapshot.tools.filter((t) => isAgentTool(t) && t.description?.trim());
     // Precompute unigram/bigram vectors once in O(N) instead of O(N^2) when using the default lexical scorer.
     const precomputed =
       similarity === lexicalSimilarity

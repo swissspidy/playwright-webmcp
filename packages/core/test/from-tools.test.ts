@@ -198,6 +198,61 @@ test("document-only (non-nLP) tools skip agent-facing rules while keeping shared
     },
   ]);
   assert.ok(!lint(crossFrame).findings.some((f) => f.ruleId === "tool-shadowing"));
+
+  // Does not skew naming-consistency for agent-facing tools.
+  const mixedNames = lintTools([
+    { name: "search_products", description: "Search the catalogue by keyword and return matches." },
+    { name: "get_cart", description: "Return the current items and totals in the shopping cart." },
+    { name: "widget.sync", hasNaturalLanguageProperties: false },
+    { name: "widget.ping", hasNaturalLanguageProperties: false },
+    { name: "widget.close", hasNaturalLanguageProperties: false },
+  ]);
+  assert.ok(!mixedNames.findings.some((f) => f.ruleId === "naming-consistency"));
+
+  // Hand-crafted PageSnapshot carrying descriptions on document-only tools still skips description rules.
+  const manualSnap = {
+    url: "https://shop.test/",
+    capturedAt: "",
+    frames: [{ url: "https://shop.test/", origin: "https://shop.test", isTop: true, api: "native" as const }],
+    tools: [
+      {
+        name: "rpc_a",
+        description: "Short.",
+        inputSchema: null,
+        origin: "https://shop.test",
+        frame: 0,
+        source: "imperative" as const,
+        hasNaturalLanguageProperties: false,
+      },
+      {
+        name: "rpc_b",
+        description: "Short.",
+        inputSchema: null,
+        origin: "https://shop.test",
+        frame: 0,
+        source: "imperative" as const,
+        hasNaturalLanguageProperties: false,
+      },
+    ],
+  };
+  const manualIds = new Set(lint(manualSnap, { rules: { "description-when-to-use": true } }).findings.map((f) => f.ruleId));
+  assert.ok(!manualIds.has("similar-descriptions"));
+  assert.ok(!manualIds.has("description-length"));
+  assert.ok(!manualIds.has("description-when-to-use"));
+
+  // Declarative tools cannot be document-only; inherited naturalLanguageProperties getters are read.
+  const declBad = lintTools([{ name: "form_tool", source: "declarative", hasNaturalLanguageProperties: false }], { scope: "tool" });
+  assert.ok(declBad.findings.some((f) => f.ruleId === "description-missing"));
+
+  class InheritedNlpTool {
+    [key: string]: unknown;
+    name = "class_tool";
+    get naturalLanguageProperties() {
+      return { description: "Search the product catalogue by keyword and return matches." };
+    }
+  }
+  const classSnap = snapshotFromTools([new InheritedNlpTool()]);
+  assert.equal(classSnap.tools[0].description, "Search the product catalogue by keyword and return matches.");
 });
 
 test("collectFrame marks empty ToolManager tools as document-only (hasNaturalLanguageProperties: false)", async () => {
@@ -220,11 +275,14 @@ test("collectFrame marks empty ToolManager tools as document-only (hasNaturalLan
   };
 
   const bare = { name: "sync_state", title: "", description: "", inputSchema: null, outputSchema: null, annotations: null };
+  // Transitional builds that omit outputSchema/annotations still count as document-only.
+  const transitional = { name: "sync_transitional", title: "", description: "", inputSchema: null, annotations: null };
   const withSchema = { name: "empty_desc", title: "", description: "", inputSchema: { type: "object" }, outputSchema: null, annotations: null };
 
-  const withTm = await run(true, [bare, withSchema]);
+  const withTm = await run(true, [bare, transitional, withSchema]);
   assert.equal(withTm.tools[0].hasNaturalLanguageProperties, false);
-  assert.equal(withTm.tools[1].hasNaturalLanguageProperties, undefined);
+  assert.equal(withTm.tools[1].hasNaturalLanguageProperties, false);
+  assert.equal(withTm.tools[2].hasNaturalLanguageProperties, undefined);
 
   // Without window.toolManager, an empty description is a legacy tool missing its description.
   const withoutTm = await run(false, [bare]);

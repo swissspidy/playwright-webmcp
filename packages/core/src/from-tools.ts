@@ -6,6 +6,7 @@
  * Puppeteer, WebDriver or any other browser driver.
  */
 import type { FrameCollectResult } from "./collect.js";
+import type { ToolContract } from "./contract.js";
 import type { EvalToolsSchema } from "./evals-types.js";
 import { lint } from "./lint.js";
 import type { DeclarativeInfo, JsonSchema, LintOptions, LintResult, PageSnapshot, ToolSnapshot, ToolSource } from "./types.js";
@@ -52,7 +53,7 @@ export interface SnapshotFromFramesOptions {
 }
 
 /** Anything `lintTools()` accepts. */
-export type LintInput = PageSnapshot | ToolDefinitionLike[] | EvalToolsSchema;
+export type LintInput = PageSnapshot | ToolDefinitionLike[] | EvalToolsSchema | ToolContract;
 
 function originOf(url: string): string {
   try {
@@ -71,11 +72,11 @@ export function isToolsSchema(value: unknown): value is EvalToolsSchema {
 }
 
 /**
- * Build a single-frame snapshot from plain tool definitions, or from a
- * `webmcp-evals` tools file (the shape `webmcp-evals local -t` reads and the
- * Playwright reporter writes as `tools.json`).
+ * Build a single-frame snapshot from plain tool definitions, a `ToolContract`,
+ * or a `webmcp-evals` tools file (the shape `webmcp-evals local -t` reads and
+ * the Playwright reporter writes as `tools.json`).
  */
-export function snapshotFromTools(tools: ToolDefinitionLike[] | EvalToolsSchema, options: SnapshotFromToolsOptions = {}): PageSnapshot {
+export function snapshotFromTools(tools: ToolDefinitionLike[] | EvalToolsSchema | ToolContract, options: SnapshotFromToolsOptions = {}): PageSnapshot {
   const list: ToolDefinitionLike[] = Array.isArray(tools) ? tools : (tools.tools as unknown as ToolDefinitionLike[]);
   const url = options.url ?? "about:blank";
   const origin = originOf(url);
@@ -84,11 +85,13 @@ export function snapshotFromTools(tools: ToolDefinitionLike[] | EvalToolsSchema,
     capturedAt: new Date().toISOString(),
     frames: [{ url, origin, isTop: true, api: "none" }],
     tools: list.map((t) => {
-      const hasNlpProp = t != null && Object.hasOwn(t, "naturalLanguageProperties") && t.naturalLanguageProperties !== undefined;
-      const isNonNlp = t?.hasNaturalLanguageProperties === false && !hasNlpProp;
+      const rawNlp = t != null && typeof t === "object" && "naturalLanguageProperties" in t ? t.naturalLanguageProperties : undefined;
+      const hasNlpProp = rawNlp !== undefined;
+      const isDeclarative = t?.source === "declarative";
+      const isNonNlp = !isDeclarative && t?.hasNaturalLanguageProperties === false && !hasNlpProp;
       const nlp =
-        hasNlpProp && t.naturalLanguageProperties && typeof t.naturalLanguageProperties === "object" && !Array.isArray(t.naturalLanguageProperties)
-          ? t.naturalLanguageProperties
+        hasNlpProp && rawNlp && typeof rawNlp === "object" && !Array.isArray(rawNlp)
+          ? rawNlp
           : hasNlpProp || isNonNlp
             ? ({} as NaturalLanguagePropertiesLike)
             : t;
@@ -100,7 +103,7 @@ export function snapshotFromTools(tools: ToolDefinitionLike[] | EvalToolsSchema,
         ...(nlp?.outputSchema != null ? { outputSchema: nlp.outputSchema } : {}),
         origin,
         frame: 0,
-        source: t?.source === "declarative" ? "declarative" : "imperative",
+        source: isDeclarative ? "declarative" : "imperative",
       };
       if (isNonNlp) tool.hasNaturalLanguageProperties = false;
       if (tool.source === "declarative") {

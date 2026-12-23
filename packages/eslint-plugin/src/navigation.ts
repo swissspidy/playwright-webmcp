@@ -16,7 +16,7 @@
 import type { Rule as ESLintRule } from "eslint";
 import type * as ESTree from "estree";
 import { toolHints } from "@swissspidy/webmcp-lint";
-import { DYNAMIC, findProperty, memberName, naturalLanguageObject, propertyKey, staticValue, unwrap, type Resolver } from "./extract.js";
+import { DYNAMIC, INVALID_NL, findProperty, memberName, naturalLanguageObject, propertyKey, staticValue, unwrap, type Resolver } from "./extract.js";
 import { findVariable, type SourceCode } from "./scope.js";
 import { discoverTools } from "./discover.js";
 import { makeResolver } from "./rule.js";
@@ -204,7 +204,7 @@ export const navigationConsequential: ESLintRule.RuleModule = {
       const fn = functionOf(execute.value as Node, resolve, context.sourceCode);
       if (!fn) return;
       const resolvedNl = naturalLanguageObject(obj, resolve);
-      if (resolvedNl === DYNAMIC || (resolvedNl === undefined && toolManager)) return;
+      if (resolvedNl === DYNAMIC || resolvedNl === INVALID_NL || (resolvedNl === undefined && toolManager)) return;
       const nl = resolvedNl ?? obj;
       if (nl !== obj && nl.properties.some((p) => p.type !== "Property" || propertyKey(p) === undefined)) return;
       const annotationsProp = findProperty(nl, "annotations");

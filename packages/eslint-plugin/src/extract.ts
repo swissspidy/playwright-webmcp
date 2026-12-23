@@ -24,6 +24,8 @@ type Node = ESTree.Node;
 
 /** Marker for values that cannot be evaluated statically. */
 export const DYNAMIC: unique symbol = Symbol("dynamic");
+/** Marker for a `naturalLanguageProperties` value that is statically not an object (e.g. `null`, primitive, array). */
+export const INVALID_NL: unique symbol = Symbol("invalid-nl");
 export type Static = unknown | typeof DYNAMIC;
 
 /** Follows an expression to the node that holds its value, e.g. an identifier to its initialiser. Returns the input when it cannot. */
@@ -50,8 +52,12 @@ export function unwrap(node: Node): Node {
 
 const identity: Resolver = (node) => node;
 
-export function propertyKey(prop: ESTree.Property): string | undefined {
+export function propertyKey(prop: ESTree.Property, resolve?: Resolver): string | undefined {
   if (prop.computed) {
+    if (resolve) {
+      const value = staticValue(prop.key as Node, resolve);
+      return typeof value === "string" ? value : undefined;
+    }
     const key = prop.key;
     if (key.type === "Literal" && typeof key.value === "string") return key.value;
     if (key.type === "TemplateLiteral" && key.expressions.length === 0) return key.quasis[0]?.value.cooked ?? undefined;
@@ -60,6 +66,14 @@ export function propertyKey(prop: ESTree.Property): string | undefined {
   if (prop.key.type === "Identifier") return prop.key.name;
   if (prop.key.type === "Literal") return String(prop.key.value);
   return undefined;
+}
+
+/** True when an expression statically evaluates to `undefined` (`undefined` or side-effect-free `void ...`). */
+export function isUndefinedExpr(node: Node, resolve: Resolver = identity): boolean {
+  const n = unwrap(resolve(node));
+  if (n.type === "Identifier" && n.name === "undefined") return true;
+  if (n.type === "UnaryExpression" && n.operator === "void") return staticValue(n.argument, resolve) !== DYNAMIC;
+  return false;
 }
 
 /** Evaluate a literal expression tree to JSON-like data, or DYNAMIC. Functions become DYNAMIC. */
@@ -85,6 +99,7 @@ export function staticValue(input: Node, resolve: Resolver = identity): Static {
     case "UnaryExpression": {
       const v = staticValue(node.argument, resolve);
       if (v === DYNAMIC) return DYNAMIC;
+      if (node.operator === "void") return undefined;
       if (node.operator === "-" && typeof v === "number") return -v;
       if (node.operator === "+" && typeof v === "number") return v;
       if (node.operator === "!") return !v;
@@ -152,17 +167,32 @@ const TOOL_FIELDS = ["name", ...NL_FIELDS] as const;
 
 /**
  * The `naturalLanguageProperties` object literal on a `ToolManagerTool`:
- * - `undefined` when the property is absent or literally `undefined`,
+ * - `undefined` when the property is absent or statically `undefined` (`undefined` / `void 0`),
+ * - `INVALID_NL` when statically a non-object (`null`, primitive, array),
  * - `DYNAMIC` when the property is present but cannot be resolved to an object literal,
  * - the `ObjectExpression` when statically known.
  */
-export function naturalLanguageObject(obj: ESTree.ObjectExpression, resolve: Resolver = identity): ESTree.ObjectExpression | typeof DYNAMIC | undefined {
+export function naturalLanguageObject(
+  obj: ESTree.ObjectExpression,
+  resolve: Resolver = identity,
+): ESTree.ObjectExpression | typeof DYNAMIC | typeof INVALID_NL | undefined {
   const prop = findProperty(obj, "naturalLanguageProperties");
   if (!prop) return undefined;
   if (prop.method || prop.kind !== "init") return DYNAMIC;
   const n = unwrap(resolve(prop.value as Node));
-  if (n.type === "Identifier" && n.name === "undefined") return undefined;
-  return n.type === "ObjectExpression" ? n : DYNAMIC;
+  if (isUndefinedExpr(n, resolve)) return undefined;
+  if (n.type === "ObjectExpression") return n;
+  // WebIDL treats null as an empty dictionary and rejects primitives/arrays with TypeError;
+  // statically non-object values contribute no NL fields rather than suppressing rules as DYNAMIC.
+  if (
+    n.type === "Literal" ||
+    n.type === "ArrayExpression" ||
+    (n.type === "TemplateLiteral" && n.expressions.length === 0) ||
+    (n.type === "UnaryExpression" && (n.operator === "!" || n.operator === "-" || n.operator === "+" || n.operator === "~" || n.operator === "typeof"))
+  ) {
+    return INVALID_NL;
+  }
+  return DYNAMIC;
 }
 
 export interface ExposedTo {
@@ -229,7 +259,7 @@ export function toolFromObject(
     // regardless of whether flat fields appear before or after it.
     readProps(obj, ["name"], true);
     if (nl === DYNAMIC) markNestedDynamic();
-    else readProps(nl, NL_FIELDS, false);
+    else if (nl !== INVALID_NL) readProps(nl, NL_FIELDS, false);
   } else if (toolManager) {
     // ToolManagerTool without naturalLanguageProperties is document-to-document only;
     // WebIDL ignores flat NL fields (flagged separately by no-flat-tool-properties).
@@ -246,10 +276,11 @@ export function toolFromObject(
   return { node: obj, definition, dynamic, exposedToNode: exposedTo.node };
 }
 
-/** The name of a non-computed property, or of a computed one written as a string. */
-export function memberName(node: ESTree.MemberExpression): string | undefined {
+/** The name of a non-computed property, or of a computed one that evaluates statically to a string. */
+export function memberName(node: ESTree.MemberExpression, resolve: Resolver = identity): string | undefined {
   if (!node.computed) return node.property.type === "Identifier" ? node.property.name : undefined;
-  return node.property.type === "Literal" && typeof node.property.value === "string" ? node.property.value : undefined;
+  const value = staticValue(node.property as Node, resolve);
+  return typeof value === "string" ? value : undefined;
 }
 
 function calleeName(callee: Node): string | undefined {

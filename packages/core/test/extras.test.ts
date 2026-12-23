@@ -10,7 +10,8 @@ import { computeScore } from "../src/score.js";
 import { judgeTimeline } from "../src/timeline.js";
 import { formatSmokeRuns } from "../src/smoke.js";
 import { toGitHubAnnotations } from "../src/github.js";
-import { toContract } from "../src/contract.js";
+import { diffContracts, toContract } from "../src/contract.js";
+import { lintTools, snapshotFromTools } from "../src/from-tools.js";
 import type { PageSnapshot, RecordedCall } from "../src/types.js";
 
 const snapshot: PageSnapshot = {
@@ -125,8 +126,20 @@ test("codegen renders a runnable test", () => {
   assert.match(src, /expect\(webmcp\).toMatchCalls\(/);
 });
 
-test("coverage counts tools and parameters", () => {
-  const c = computeCoverage(snapshot.tools, calls);
+test("coverage counts tools and parameters and excludes document-only tools", () => {
+  const withDocOnly = [
+    ...snapshot.tools,
+    {
+      name: "widget.sync",
+      description: "",
+      inputSchema: null,
+      origin: "https://shop.test",
+      frame: 0,
+      source: "imperative" as const,
+      hasNaturalLanguageProperties: false,
+    },
+  ];
+  const c = computeCoverage(withDocOnly, calls);
   assert.equal(c.called, 1);
   assert.equal(c.total, 2);
   assert.deepEqual(c.uncalled, ["addToCart"]);
@@ -136,6 +149,22 @@ test("coverage counts tools and parameters", () => {
   assert.deepEqual(sp.via, { api: 0, fixture: 1, agent: 1 });
   assert.deepEqual(sp.parametersNeverSet, ["page"]);
   assert.equal(c.parameterRatio, 1 / 3);
+});
+
+test("contracts and docs preserve document-only tools", () => {
+  const docSnap = snapshotFromTools([{ name: "widget.sync", hasNaturalLanguageProperties: false }], { url: "https://shop.test/" });
+  const contract = toContract(docSnap);
+  assert.equal(contract.tools[0].hasNaturalLanguageProperties, false);
+  assert.equal(lintTools(contract).findings.length, 0);
+
+  const agentSnap = snapshotFromTools([{ name: "widget.sync", description: "" }], { url: "https://shop.test/" });
+  const changes = diffContracts(toContract(agentSnap), contract);
+  assert.ok(changes.some((c) => c.kind === "source-changed" && c.detail === "imperative -> imperative (document-only)"));
+
+  const md = renderToolDocs(contract, { url: "https://shop.test/" });
+  assert.match(md, /document-only \(not exposed to agents\)/);
+  assert.match(md, /No natural-language schema \(document-to-document only\)\./);
+  assert.doesNotMatch(md, /No parameters\./);
 });
 
 test("docs render parameters and examples", () => {

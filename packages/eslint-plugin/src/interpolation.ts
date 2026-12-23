@@ -20,7 +20,7 @@
  */
 import type { Rule as ESLintRule } from "eslint";
 import type * as ESTree from "estree";
-import { DYNAMIC, findProperty, naturalLanguageObject, propertyKey, staticValue, unwrap, type Resolver } from "./extract.js";
+import { DYNAMIC, INVALID_NL, findProperty, naturalLanguageObject, propertyKey, staticValue, unwrap, type Resolver } from "./extract.js";
 import { discoverTools } from "./discover.js";
 import { attributeNode, elementsWithin, tagName, type JSXAttributeNode, type JSXElementNode } from "./jsx.js";
 import { makeResolver } from "./rule.js";
@@ -163,7 +163,9 @@ export const noInterpolatedText: ESLintRule.RuleModule = {
     /** Tool text in an object literal: the three top-level fields plus input/output schema descriptions (nested included). */
     const checkObject = (obj: ESTree.ObjectExpression, label: (field: string) => string, toolManager = false) => {
       const resolvedNl = naturalLanguageObject(obj, resolve);
-      const nl = resolvedNl === DYNAMIC || (resolvedNl === undefined && toolManager) ? undefined : (resolvedNl ?? obj);
+      // Document-only ToolManagerTool registrations are never exposed to the browser agent.
+      if (resolvedNl === undefined && toolManager) return;
+      const nl = resolvedNl === DYNAMIC || resolvedNl === INVALID_NL ? undefined : (resolvedNl ?? obj);
       for (const [field, what] of Object.entries(FIELDS)) {
         if (!fields.has(field)) continue;
         const target = field === "name" ? obj : nl;
