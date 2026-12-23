@@ -22,6 +22,8 @@ test("toolHints accepts spec hints and CDP spellings", () => {
   assert.deepEqual(toolHints(undefined), {});
   assert.equal(isReadOnlyTool({ annotations: { readOnlyHint: true } }), true);
   assert.equal(isReadOnlyTool({ annotations: { readOnly: "yes" } }), false);
+  assert.deepEqual(toolHints(Object.create({ readOnlyHint: true })), {});
+  assert.equal(isReadOnlyTool({ annotations: Object.create({ readOnlyHint: true }) }), false);
 });
 
 test("title is part of the contract and the docs", () => {

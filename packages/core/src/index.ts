@@ -48,6 +48,6 @@ export { toPlaywrightTest, type CodegenOptions } from "./codegen.js";
 export { computeCoverage, formatCoverage, type CoverageReport, type ToolCoverage } from "./coverage.js";
 export { renderToolDocs, type DocsOptions } from "./docs.js";
 export { computeScore, formatScore, SAFETY_RULES, type Score, type ScoreCategory, type ScoreInput } from "./score.js";
-export { toolHints, isReadOnlyTool, type ToolHints } from "./annotations.js";
+export { toolHints, isReadOnlyTool, SPEC_ANNOTATION_KEYS, KNOWN_ANNOTATION_KEYS, type SpecAnnotationKey, type ToolHints } from "./annotations.js";
 export { ATTACHMENTS, type AttachmentName } from "./attachments.js";
 export { judgeTimeline, TIMELINE_RULES, type TimelineReport, type TimelineMarks, type TimelineBudgets } from "./timeline.js";

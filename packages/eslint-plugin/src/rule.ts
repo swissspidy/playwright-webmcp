@@ -42,7 +42,7 @@ const NEEDS: Record<string, string[]> = {
  * Rules whose paths start at the tool (`/title`, `/annotations/...`) and not at its input schema.
  * A schema can have a `title` of its own, so the path alone does not say which is meant.
  */
-const TOOL_PATH_RULES = new Set(["tool-title-missing", "annotations-explicit", "description-injection"]);
+const TOOL_PATH_RULES = new Set(["tool-title-missing", "annotations-explicit", "no-unknown-annotations", "description-injection"]);
 
 function toolField(finding: Finding): "title" | "annotations" | undefined {
   if (!TOOL_PATH_RULES.has(finding.ruleId)) return undefined;
@@ -90,6 +90,17 @@ function locate(tool: ExtractedTool, finding: Finding, resolve: Resolver): ESTre
   // Findings on `title` and `annotations` carry the field as their path.
   const field = toolField(finding);
   if (field) {
+    // no-unknown-annotations only reports direct keys of `annotations`, so look up the
+    // remainder as one key instead of splitting on `/` (which could follow a nested object).
+    if (finding.ruleId === "no-unknown-annotations" && finding.path!.startsWith("/annotations/")) {
+      const annotationsProp = findProperty(nl, "annotations");
+      if (annotationsProp && annotationsProp.value.type !== "AssignmentPattern") {
+        const inner = unwrap(resolve(annotationsProp.value as ESTree.Node));
+        const key = finding.path!.slice("/annotations/".length);
+        const prop = inner.type === "ObjectExpression" ? findProperty(inner, key) : undefined;
+        return (prop?.value ?? annotationsProp.value) as ESTree.Node;
+      }
+    }
     const at = nodeAtPath(nl, finding.path!.slice(1), resolve) ?? findProperty(nl, field)?.value;
     if (at) return at as ESTree.Node;
     // The tool does not have the field. Its path is about the tool, so it must not be looked up in the

@@ -495,13 +495,14 @@ The table below is the tour. [`docs/rules/`](docs/rules/README.md) is the refere
 | `exposed-to-secure-origins`        | error    | tool  | `exposedTo` lists something the API rejects: an insecure origin, or `"*"`.                                   |
 | `exposed-to-origin-only`           | warning  | tool  | An `exposedTo` entry carries a path, query, fragment or credentials, which the API ignores.                  |
 | `annotations-explicit`             | off      | tool  | The hints in `fields` are declared on every tool. Opt in.                                                    |
+| `no-unknown-annotations`           | warning  | tool  | Flags annotations WebMCP does not define (such as MCP's `destructiveHint`); `allow` permits extra keys.      |
 | `capability-trifecta`              | warning  | page  | An undeclared source of third-party content sits on a page whose other tools act.                            |
 
 The declarative rules read `<form>` markup: from the page at runtime, or statically from JSX (`<form toolname="...">` in a React component) through the ESLint plugin.
 
 `tool-shadowing` is the near-miss half of `duplicate-tool-name`: an agent picks a tool by reading its name, so `search_products` in your page and `searchProducts` in an embedded widget are one choice presented as two, and a one-character difference between longer names is a typosquat. Identical names stay `duplicate-tool-name`'s finding, and near names inside a single frame are a naming problem rather than a trust one, so the rule only fires across a frame, an origin, or a registering script. `third-party-registration` asks the other question, not which tool gets picked but whose code defined it, and needs the [CDP collector](#seeing-what-chromes-agent-does), which is what records a registration site; add your own bundle host to its `allow` list.
 
-Annotations are read under both spellings (`readOnlyHint`, `consequentialHint`, `untrustedContentHint`, `debugging` in the specification; `readOnly`, `consequential`, `untrustedContent`, `debugging`, `autosubmit` on the CDP domain). A tool declared `debugging` is rendered as such in `TOOLS.md`; it is not treated differently by the rules.
+Annotations are read under both spellings (`readOnlyHint`, `consequentialHint`, `untrustedContentHint`, `debugging` in the specification; `readOnly`, `consequential`, `untrustedContent`, `debugging`, `autosubmit` on the CDP domain). `no-unknown-annotations` accepts both spellings, flags any other key (with tailored guidance for MCP's `destructiveHint`, `idempotentHint`, `openWorldHint` and `title`), and lets you permit extra keys through `allow`. A tool declared `debugging` is rendered as such in `TOOLS.md`; it is not treated differently by the rules.
 
 A project that runs the ESLint plugin can keep its Playwright assertion to the page-level rules, so a finding is reported once, where it is fixed: `await expect(webmcp).toPassLint({ scope: "page" })`. Without `scope` the assertion runs everything, which is the right default when there is no static lint.
 

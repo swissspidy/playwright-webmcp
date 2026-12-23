@@ -9,7 +9,7 @@ import { namingConsistency } from "./naming.js";
 import { exposedToInsecure } from "./exposure.js";
 import { capabilityTrifecta } from "./capability.js";
 import { thirdPartyRegistration, toolShadowing } from "./shadowing.js";
-import { annotationsExplicit, exposedToOriginOnly, toolNameStyle, toolTitleMissing } from "./quality.js";
+import { annotationsExplicit, exposedToOriginOnly, noUnknownAnnotations, toolNameStyle, toolTitleMissing } from "./quality.js";
 
 export const builtinRules: Rule[] = [
   toolNameValid,
@@ -37,6 +37,7 @@ export const builtinRules: Rule[] = [
   exposedToInsecure,
   exposedToOriginOnly,
   annotationsExplicit,
+  noUnknownAnnotations,
   capabilityTrifecta,
   toolShadowing,
   thirdPartyRegistration,

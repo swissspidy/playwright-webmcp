@@ -59,13 +59,14 @@ Each rule has a page under [`docs/rules/`](https://github.com/swissspidy/playwri
 | `webmcp/sensitive-params`                 | warn        | Parameter names that look like credentials or payment data (`pattern` overrides).                            |
 | `webmcp/description-injection`            | error       | Instructions to the agent, role markers, or hidden characters in any tool text.                              |
 | `webmcp/annotations-explicit`             | off         | The hints listed in `fields` (`readOnlyHint`, `consequentialHint`) are declared on every tool.               |
+| `webmcp/no-unknown-annotations`           | warn        | Flags annotations WebMCP does not define (such as MCP's `destructiveHint`); `allow` permits extra keys.      |
 | `webmcp/exposed-to-secure-origins`        | error       | `registerTool(tool, { exposedTo })` lists something the API rejects: an insecure origin, or `"*"`.           |
 | `webmcp/exposed-to-origin-only`           | warn        | An `exposedTo` entry carries a path, query, fragment or credentials, which the API ignores.                  |
 | `webmcp/declarative-description`          | error       | JSX `<form toolname>` also has `tooldescription`.                                                            |
 | `webmcp/declarative-field-description`    | warn        | Each named field in the form has a `<label>`, `aria-label` or `toolparamdescription`.                        |
 | `webmcp/declarative-autosubmit-sensitive` | error       | `toolautosubmit` on a form with a password field or a payment/one-time-code `autocomplete`.                  |
 
-Source rules judge the code that calls the API. They have no `@swissspidy/webmcp-lint` counterpart because nothing they catch survives to runtime. Shape mistakes in the dictionaries themselves (an unknown property, a missing `execute`, a misspelt hint) are TypeScript's job, with the [`webmcp-types`](https://www.npmjs.com/package/webmcp-types) package installed.
+Source rules judge the code that calls the API. They have no `@swissspidy/webmcp-lint` counterpart because nothing they catch survives to runtime. Other shape mistakes in the dictionaries themselves (an unknown top-level property, a missing `execute`, a wrong value type) are TypeScript's job, with the [`webmcp-types`](https://www.npmjs.com/package/webmcp-types) package installed.
 
 | Rule                                | Recommended | Checks                                                                                                                                                   |
 | ----------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -199,6 +200,7 @@ The rules use only the ESLint rule contract (a `CallExpression` visitor, `contex
     "webmcp/schema-depth": "warn",
     "webmcp/schema-unsupported-keywords": "warn",
     "webmcp/sensitive-params": "warn",
+    "webmcp/no-unknown-annotations": "warn",
     "webmcp/exposed-to-origin-only": "warn",
     "webmcp/declarative-field-description": "warn",
   },

@@ -1286,3 +1286,87 @@ test("window.toolManager ToolManagerTool with naturalLanguageProperties", () => 
     ],
   });
 });
+
+test("no-unknown-annotations points at each unknown annotation value and supports allow", () => {
+  assert.equal(plugin.configs.recommended.rules?.["webmcp/no-unknown-annotations"], "warn");
+  tester.run("no-unknown-annotations", plugin.rules["no-unknown-annotations"], {
+    valid: [
+      good,
+      `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: { readOnlyHint: false, consequentialHint: true, untrustedContentHint: false, debugging: false } });`,
+      `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: dynamicAnnotations });`,
+      // A computed sibling marks the whole annotations object dynamic in the extractor.
+      `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: { destructiveHint: true, readOnlyHint: isReadOnly } });`,
+      `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: { destructiveHint: undefined } });`,
+      {
+        code: `mc.registerTool({ name: "delete_post", description: "Delete a post permanently by its id.", annotations: { experimentalHint: true } });`,
+        options: [{ allow: ["experimentalHint"] }],
+      },
+    ],
+    invalid: [
+      {
+        code: `mc.registerTool({
+  name: "delete_post",
+  description: "Delete a post permanently by its id.",
+  inputSchema: { type: "object", properties: {} },
+  annotations: { destructiveHint: true },
+});`,
+        errors: [{ messageId: "finding", line: 5, column: 35 }],
+      },
+      // A dynamic inputSchema must not suppress a finding on annotations.
+      {
+        code: `mc.registerTool({
+  name: "delete_post",
+  description: "Delete a post permanently by its id.",
+  inputSchema: buildSchema(),
+  annotations: { destructiveHint: true, consequentialHint: true },
+});`,
+        errors: [{ messageId: "finding", line: 5, column: 35 }],
+      },
+      // Multiple unknown annotations, including under ToolManagerTool.naturalLanguageProperties, with `allow` filtering one out.
+      {
+        code: `window.toolManager.registerTool({
+  name: "list_posts",
+  naturalLanguageProperties: {
+    description: "List all published posts in the blog.",
+    inputSchema: { type: "object", properties: {} },
+    outputSchema: { type: "object", properties: {} },
+    annotations: {
+      idempotentHint: true,
+      openWorldHint: false,
+      experimentalHint: true,
+    },
+  },
+  execute() {},
+});`,
+        options: [{ allow: ["experimentalHint"] }],
+        errors: [
+          { messageId: "finding", line: 8, column: 23 },
+          { messageId: "finding", line: 9, column: 22 },
+        ],
+      },
+      // A key containing "/" resolves to its own value, not a nested property of an allowed sibling.
+      {
+        code: `mc.registerTool({
+  name: "list_posts",
+  description: "List all published posts in the blog.",
+  annotations: { "vendor/hint": true, vendor: { hint: false } },
+});`,
+        options: [{ allow: ["vendor"] }],
+        errors: [{ messageId: "finding", line: 4, column: 33 }],
+      },
+      // Same when annotations are held in a const binding, and for an empty-string key.
+      {
+        code: `const annotations = { "vendor/hint": true, "": false };
+mc.registerTool({
+  name: "list_posts",
+  description: "List all published posts in the blog.",
+  annotations,
+});`,
+        errors: [
+          { messageId: "finding", line: 1, column: 38 },
+          { messageId: "finding", line: 1, column: 48 },
+        ],
+      },
+    ],
+  });
+});
