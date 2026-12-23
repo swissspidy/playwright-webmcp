@@ -9,7 +9,18 @@
 import type { Rule as ESLintRule } from "eslint";
 import type * as ESTree from "estree";
 import { snapshotFromTools, type Finding, type PageSnapshot, type Rule as LintRule } from "@swissspidy/webmcp-lint";
-import { DYNAMIC, INVALID_NL, findProperty, naturalLanguageObject, nodeAtPath, toolFromObject, unwrap, type ExtractedTool, type Resolver } from "./extract.js";
+import {
+  DYNAMIC,
+  INVALID_NL,
+  findProperty,
+  findPropertyValue,
+  naturalLanguageObject,
+  nodeAtPath,
+  toolFromObject,
+  unwrap,
+  type ExtractedTool,
+  type Resolver,
+} from "./extract.js";
 import { discoverTools, mutates } from "./discover.js";
 import { formTool, type ExtractedForm, type JSXElementNode } from "./jsx.js";
 import { ruleDocsUrl } from "./docs-url.js";
@@ -97,10 +108,8 @@ function locate(tool: ExtractedTool, finding: Finding, resolve: Resolver, allowO
   if (EXPOSED_TO_RULES.has(finding.ruleId) && tool.exposedToNode) return tool.exposedToNode;
   const resolvedNl = naturalLanguageObject(tool.node, resolve);
   if (resolvedNl === INVALID_NL) {
-    const nlProp = findProperty(tool.node, "naturalLanguageProperties");
-    if (nlProp && (toolField(finding, allowOutputSchema) || finding.path || finding.ruleId.startsWith("description-"))) {
-      return nlProp.value as ESTree.Node;
-    }
+    const nlVal = findPropertyValue(tool.node, "naturalLanguageProperties");
+    if (nlVal && (toolField(finding, allowOutputSchema) || finding.path || finding.ruleId.startsWith("description-"))) return nlVal;
   }
   const nl = resolvedNl && resolvedNl !== DYNAMIC && resolvedNl !== INVALID_NL ? resolvedNl : tool.node;
   // Findings on `title`, `annotations`, and `outputSchema` carry the field as their path.
@@ -109,24 +118,23 @@ function locate(tool: ExtractedTool, finding: Finding, resolve: Resolver, allowO
     // no-unknown-annotations only reports direct keys of `annotations`, so look up the
     // remainder as one key instead of splitting on `/` (which could follow a nested object).
     if (finding.ruleId === "no-unknown-annotations" && finding.path!.startsWith("/annotations/")) {
-      const annotationsProp = findProperty(nl, "annotations");
-      if (annotationsProp && annotationsProp.value.type !== "AssignmentPattern") {
-        const inner = unwrap(resolve(annotationsProp.value as ESTree.Node));
+      const annotationsVal = findPropertyValue(nl, "annotations");
+      if (annotationsVal) {
+        const inner = unwrap(resolve(annotationsVal));
         const key = finding.path!.slice("/annotations/".length);
-        const prop = inner.type === "ObjectExpression" ? findProperty(inner, key) : undefined;
-        return (prop?.value ?? annotationsProp.value) as ESTree.Node;
+        return (inner.type === "ObjectExpression" ? findPropertyValue(inner, key) : undefined) ?? annotationsVal;
       }
     }
-    const at = nodeAtPath(nl, finding.path!.slice(1), resolve) ?? findProperty(nl, field)?.value;
-    if (at) return at as ESTree.Node;
+    const at = nodeAtPath(nl, finding.path!.slice(1), resolve) ?? findPropertyValue(nl, field);
+    if (at) return at;
     // The tool does not have the field. Its path is about the tool, so it must not be looked up in the
     // input schema, where a schema's own `title` would be mistaken for it: point at the tool's name.
-    return (findProperty(tool.node, "name")?.value as ESTree.Node | undefined) ?? tool.node;
+    return findPropertyValue(tool.node, "name") ?? tool.node;
   }
   if (finding.path) {
-    const schema = findProperty(nl, "inputSchema");
-    if (schema && schema.value.type !== "AssignmentPattern") {
-      const inner = unwrap(resolve(schema.value as ESTree.Node));
+    const schemaVal = findPropertyValue(nl, "inputSchema");
+    if (schemaVal) {
+      const inner = unwrap(resolve(schemaVal));
       if (inner.type === "ObjectExpression") {
         const at = nodeAtPath(inner, finding.path, resolve);
         if (at) return at;
@@ -134,7 +142,7 @@ function locate(tool: ExtractedTool, finding: Finding, resolve: Resolver, allowO
         const parent = nodeAtPath(inner, finding.path.replace(/\/[^/]+$/, ""), resolve);
         if (parent) return parent;
       }
-      return schema.value as ESTree.Node;
+      return schemaVal;
     }
   }
   if (finding.ruleId.startsWith("description-")) {
@@ -208,8 +216,7 @@ function createResolver(sourceCode: SourceCode): Resolver {
 }
 
 function validateRuleEnums(rule: LintRule, options: Record<string, unknown>): void {
-  for (const name of Object.keys(rule.enums ?? {})) {
-    const allowed = rule.enums![name];
+  for (const [name, allowed] of Object.entries(rule.enums ?? {})) {
     const value = options[name];
     if (value !== undefined && !allowed.includes(value as string)) {
       throw new TypeError(`${rule.id}: "${name}" must be one of ${allowed.join(", ")}, got ${JSON.stringify(value)}`);

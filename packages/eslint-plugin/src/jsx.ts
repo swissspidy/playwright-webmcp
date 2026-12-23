@@ -60,6 +60,13 @@ export function attributeNode(el: JSXOpeningElementNode, name: string): JSXAttri
   return undefined;
 }
 
+/** The expression written inside `attr={...}`, when there is one. */
+export function attributeExpression(attr: JSXAttributeNode): ESTree.Node | undefined {
+  if (!attr.value || attr.value.type !== "JSXExpressionContainer") return undefined;
+  const expression = attr.value.expression;
+  return expression.type === "JSXEmptyExpression" ? undefined : (expression as ESTree.Node);
+}
+
 /** Attribute value as static data: `true` for a bare attribute, DYNAMIC when computed, undefined when absent. */
 function attribute(el: JSXOpeningElementNode, name: string, resolve: Resolver): unknown {
   const attr = attributeNode(el, name);
@@ -67,9 +74,8 @@ function attribute(el: JSXOpeningElementNode, name: string, resolve: Resolver): 
   if (attr.value === null) return true;
   if (attr.value.type === "Literal") return attr.value.value;
   if (attr.value.type === "JSXExpressionContainer") {
-    const expression = attr.value.expression;
-    if (expression.type === "JSXEmptyExpression") return undefined;
-    return staticValue(expression as ESTree.Node, resolve);
+    const expression = attributeExpression(attr);
+    return expression ? staticValue(expression, resolve) : undefined;
   }
   return DYNAMIC;
 }
@@ -225,50 +231,39 @@ export function formTool(el: JSXElementNode, resolve: Resolver): ExtractedForm |
   // Static or dynamic text by element id, for aria-labelledby.
   const textById = new Map<string, StaticText>();
 
+  const scanLabels = (nodes: unknown[], collectWrapping: boolean) => {
+    for (const { el: node, conditional, inComponent } of elementsWithContext(nodes)) {
+      const uncertain = conditional || inComponent;
+      const nodeId = attribute(node.openingElement, "id", resolve);
+      if (typeof nodeId === "string") {
+        const text = uncertain ? DYNAMIC : elementText(node, resolve);
+        if (text !== undefined) textById.set(nodeId, text);
+      }
+      if (tagName(node) !== "label") continue;
+      const htmlFor = attribute(node.openingElement, "htmlFor", resolve) ?? attribute(node.openingElement, "for", resolve);
+      const wrapText = inComponent ? DYNAMIC : staticText(node.children, resolve);
+      const refText = uncertain ? DYNAMIC : wrapText;
+      if (typeof htmlFor === "string") {
+        labelledIds.add(htmlFor);
+        if (refText !== undefined) labelTexts.set(htmlFor, refText);
+      }
+      if (!collectWrapping) continue;
+      for (const inner of elementsWithin(node.children)) {
+        const innerTag = tagName(inner);
+        if (innerTag === "input" || innerTag === "select" || innerTag === "textarea") {
+          wrappingLabels.set(inner, wrapText);
+        }
+      }
+    }
+  };
+
   // A <label htmlFor> or aria-labelledby target does not have to sit inside the form; the browser
   // looks through the whole document, so look through the whole JSX tree the form is written in.
   let root = el as JSXElementNode & { parent?: { type?: string } };
   while (root.parent?.type === "JSXElement" || root.parent?.type === "JSXFragment") root = root.parent as typeof root;
-  if (root !== el) {
-    for (const { el: outer, conditional, inComponent } of elementsWithContext((root as { children?: unknown[] }).children ?? [])) {
-      const uncertain = conditional || inComponent;
-      const outerId = attribute(outer.openingElement, "id", resolve);
-      if (typeof outerId === "string") {
-        const text = uncertain ? DYNAMIC : elementText(outer, resolve);
-        if (text !== undefined) textById.set(outerId, text);
-      }
-      if (tagName(outer) !== "label") continue;
-      const htmlFor = attribute(outer.openingElement, "htmlFor", resolve) ?? attribute(outer.openingElement, "for", resolve);
-      if (typeof htmlFor !== "string") continue;
-      labelledIds.add(htmlFor);
-      const text = uncertain ? DYNAMIC : staticText(outer.children, resolve);
-      if (text !== undefined) labelTexts.set(htmlFor, text);
-    }
-  }
-
+  if (root !== el) scanLabels((root as { children?: unknown[] }).children ?? [], false);
   // Then the form's own: <label htmlFor="id">, fields wrapped in <label>, and anything with an id.
-  for (const { el: child, conditional, inComponent } of elementsWithContext(el.children)) {
-    const uncertain = conditional || inComponent;
-    const childId = attribute(child.openingElement, "id", resolve);
-    if (typeof childId === "string") {
-      const text = uncertain ? DYNAMIC : elementText(child, resolve);
-      if (text !== undefined) textById.set(childId, text);
-    }
-    if (tagName(child) !== "label") continue;
-    const htmlFor = attribute(child.openingElement, "htmlFor", resolve) ?? attribute(child.openingElement, "for", resolve);
-    const wrapText = inComponent ? DYNAMIC : staticText(child.children, resolve);
-    const refText = uncertain ? DYNAMIC : wrapText;
-    if (typeof htmlFor === "string") {
-      labelledIds.add(htmlFor);
-      if (refText !== undefined) labelTexts.set(htmlFor, refText);
-    }
-    for (const inner of elementsWithin(child.children)) {
-      const innerTag = tagName(inner);
-      if (innerTag === "input" || innerTag === "select" || innerTag === "textarea") {
-        wrappingLabels.set(inner, wrapText);
-      }
-    }
-  }
+  scanLabels(el.children, true);
 
   for (const child of elementsWithin(el.children)) {
     const tag = tagName(child);
