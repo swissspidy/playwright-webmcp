@@ -69,7 +69,7 @@ export function tabAgent(channel: string): void {
     for (const tool of tools) {
       if (!ownTool(tool)) continue;
       // A ToolManagerTool registered without naturalLanguageProperties is document-to-document only.
-      if (hasToolManager && tool.description === "" && !tool.title && tool.inputSchema === null && tool.outputSchema === null && tool.annotations === null) {
+      if (hasToolManager && tool.description === "" && !tool.title && tool.inputSchema == null && tool.outputSchema == null && tool.annotations == null) {
         continue;
       }
       const id = String(++nextId);
@@ -106,8 +106,17 @@ export function tabAgent(channel: string): void {
         : await mc.executeTool(tool, message.input ?? {}, { signal: controller.signal });
       post({ type: "result", id: message.id, ok: true, output, ...(direct ? { parsed: true } : {}) });
     } catch (err: any) {
-      const name = err?.name;
-      const text = err && typeof err === "object" && "message" in err ? String(err.message) : String(err);
+      let name: unknown;
+      try {
+        name = err?.name;
+      } catch {}
+      let text: string;
+      try {
+        const msg = err && typeof err === "object" && "message" in err ? String(err.message) : "";
+        text = msg || String(err) || (typeof name === "string" && name ? name : "Unknown error");
+      } catch {
+        text = "[Unserializable error]";
+      }
       // When ToolExecutionError is implemented, userland rejections from Tool#execute() are wrapped in it
       // and cannot spoof a platform NotFoundError; older builds fall back to matching the message.
       const stale = name === "NotFoundError" && ((direct && typeof g.ToolExecutionError === "function") || /not found or is not accessible/.test(text));

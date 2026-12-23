@@ -20,6 +20,11 @@ export interface SmokeRun {
   errorName?: string;
   /** JSON-safe copy of the rejection's `cause`, when present. */
   errorCause?: unknown;
+  /**
+   * Set when `Tool#execute()` rejected with `OperationError` in a build with `ToolExecutionError`,
+   * which uniquely indicates the return value could not be JSON-serialized.
+   */
+  unserializableResult?: boolean;
   durationMs: number;
   /**
    * The tool's annotations as they stood when the run happened. Supplied by
@@ -264,18 +269,18 @@ export function judgeRun(run: SmokeRun, budgets: SmokeBudgets = {}): Finding[] {
   }
 
   if (!run.ok) {
-    if (run.errorName === "OperationError") {
+    if (run.unserializableResult) {
       out.push(
         make(
           "result-not-serializable",
           run,
-          `${where} returned a value that could not be serialized: ${run.error ?? "OperationError"}.`,
+          `${where} returned a value that could not be serialized: ${run.error || "OperationError"}.`,
           `Return a JSON-serializable value (no circular references, BigInt, or functions). Input was ${JSON.stringify(run.args)}.`,
         ),
       );
       return out;
     }
-    out.push(make("result-error-on-valid-input", run, `${where} failed: ${run.error ?? "unknown error"}.`, `Input was ${JSON.stringify(run.args)}.`));
+    out.push(make("result-error-on-valid-input", run, `${where} failed: ${run.error || "unknown error"}.`, `Input was ${JSON.stringify(run.args)}.`));
     return out;
   }
 

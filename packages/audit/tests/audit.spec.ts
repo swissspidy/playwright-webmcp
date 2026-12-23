@@ -312,3 +312,45 @@ test("parseHeaders deduplicates case-insensitively and cli.ts can be imported sa
     "X-Test": "1",
   });
 });
+
+test("renderMarkdown explains document-only smoke skips without suggesting readOnlyHint or --all-tools", () => {
+  const report: AuditReport = {
+    startUrl: "https://app.test/",
+    finishedAt: "2026-01-01T00:00:00.000Z",
+    tools: ["rpc_only"],
+    drift: [],
+    findings: [],
+    pages: [
+      {
+        url: "https://app.test/",
+        status: "ok",
+        api: "native",
+        contract: {
+          version: 1,
+          tools: [
+            {
+              name: "rpc_only",
+              description: "",
+              inputSchema: null,
+              hasNaturalLanguageProperties: false,
+              source: "imperative",
+              origin: "https://app.test",
+            },
+          ],
+        },
+        smoke: {
+          runs: [],
+          findings: [],
+          counts: { error: 0, warning: 0, info: 0 },
+          skipped: ["rpc_only"],
+          documentOnly: ["rpc_only"],
+        },
+      },
+    ],
+  };
+  const md = renderMarkdown(report);
+  expect(md).toContain("document-only");
+  expect(md).toContain("smokeOptions.tools");
+  expect(md).not.toContain("--all-tools");
+  expect(md).not.toContain("readOnlyHint");
+});

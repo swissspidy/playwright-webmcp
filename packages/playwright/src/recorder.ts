@@ -53,23 +53,33 @@ export const RECORDER_SOURCE =
 (() => {
   const marker = "__webmcpRecorderInstalled";
   const pageApi = window.__webmcpPage;
-  const suppressCounts = Object.create(null);
   const pendingDirect = Object.create(null);
+  const pendingProto = Object.create(null);
+  function pushToken(map, name) {
+    const token = { consumed: false };
+    (map[name] = map[name] || []).push(token);
+    return () => {
+      if (token.consumed) return;
+      token.consumed = true;
+      const list = map[name];
+      if (list) {
+        const idx = list.indexOf(token);
+        if (idx >= 0) list.splice(idx, 1);
+        if (list.length === 0) delete map[name];
+      }
+    };
+  }
+  function consumeToken(map, name) {
+    const list = map[name];
+    if (!list || list.length === 0) return false;
+    list.shift().consumed = true;
+    if (list.length === 0) delete map[name];
+    return true;
+  }
   Object.defineProperty(window, "__webmcpSuppressOnce", {
     value(name) {
       if (!name) return () => {};
-      const token = { consumed: false };
-      (pendingDirect[name] = pendingDirect[name] || []).push(token);
-      return () => {
-        if (token.consumed) return;
-        token.consumed = true;
-        const list = pendingDirect[name];
-        if (list) {
-          const idx = list.indexOf(token);
-          if (idx >= 0) list.splice(idx, 1);
-          if (list.length === 0) delete pendingDirect[name];
-        }
-      };
+      return pushToken(pendingDirect, name);
     },
     configurable: true,
   });
@@ -82,14 +92,19 @@ export const RECORDER_SOURCE =
   const safe = pageApi.toJson;
   // executeTool() resolves with the result serialized to a string; record the value it encodes.
   const fromExecuteTool = pageApi.decodeResult;
-  function errorFields(err) {
-    const d = pageApi.describeError(err);
-    return {
-      error: d.error,
-      ...(d.errorName ? { errorName: d.errorName } : {}),
-      ...(d.errorCause !== undefined ? { errorCause: d.errorCause } : {}),
-      ...(d.canceled ? { canceled: true } : {}),
-    };
+  function errorFields(err, canceledOverride) {
+    try {
+      const d = pageApi.describeError(err);
+      const canceled = canceledOverride !== undefined ? canceledOverride : d.canceled;
+      return {
+        error: d.error,
+        ...(d.errorName ? { errorName: d.errorName } : {}),
+        ...(d.errorCause !== undefined ? { errorCause: d.errorCause } : {}),
+        ...(canceled ? { canceled: true } : {}),
+      };
+    } catch {
+      return { error: "[Unserializable error]" };
+    }
   }
   // Mocks installed from the test take over inside the execute wrapper, so no
   // re-registration is needed (the API rejects duplicate names).
@@ -97,7 +112,11 @@ export const RECORDER_SOURCE =
   const wrappedNames = (window.__webmcpWrappedTools = window.__webmcpWrappedTools || new Set());
   async function runMock(name, args) {
     const reply = JSON.parse(await window.__webmcpMock(JSON.stringify({ name, args: args === undefined ? {} : args })));
-    if (reply && reply.ok === false) throw new Error(reply.error);
+    if (reply && reply.ok === false) {
+      const err = new Error(reply.error, reply.errorCause !== undefined ? { cause: reply.errorCause } : undefined);
+      if (reply.errorName) err.name = reply.errorName;
+      throw err;
+    }
     if (reply && reply.ok === true) return reply.undefined ? undefined : reply.value;
     if (reply && reply.__error) throw new Error(reply.__error);
     return reply === null ? undefined : reply;
@@ -106,19 +125,23 @@ export const RECORDER_SOURCE =
     const wrapped = async function (args, options) {
       const startedAt = Date.now();
       const impl = mocks[name] ? runMock.bind(null, name) : execute;
-      const directList = pendingDirect[name];
-      if (directList && directList.length > 0) {
-        directList.shift().consumed = true;
-        if (directList.length === 0) delete pendingDirect[name];
-        return impl.call(this, args, options);
-      }
-      if ((suppressCounts[name] || 0) > 0) return impl.call(this, args, options);
+      if (consumeToken(pendingDirect, name) || consumeToken(pendingProto, name)) return impl.call(this, args, options);
       try {
         const result = await impl.call(this, args, options);
-        report({ kind: "call", name, args: safe(args), result: safe(result), startedAt, durationMs: Date.now() - startedAt, via: "api" });
+        report({
+          kind: "call",
+          name,
+          args: safe(args),
+          ...(result === undefined ? {} : { result: safe(result) }),
+          startedAt,
+          durationMs: Date.now() - startedAt,
+          via: "api",
+        });
         return result;
       } catch (err) {
-        report({ kind: "call", name, args: safe(args), ...errorFields(err), startedAt, durationMs: Date.now() - startedAt, via: "api" });
+        // Inside the callback, a userland AbortError is a normal failure unless the call's AbortSignal actually aborted.
+        const aborted = Boolean(options && options.signal && options.signal.aborted);
+        report({ kind: "call", name, args: safe(args), ...errorFields(err, aborted), startedAt, durationMs: Date.now() - startedAt, via: "api" });
         throw err;
       }
     };
@@ -195,10 +218,14 @@ export const RECORDER_SOURCE =
       target.executeTool = async (tool, args, options) => {
         const fromFixture = Boolean(options && options.__playwrightWebmcp);
         const name = typeof tool === "string" ? tool : tool && tool.name;
+        let sameFrame = true;
+        try {
+          if (tool && typeof tool === "object" && "source" in tool && tool.source !== window) sameFrame = false;
+        } catch {}
         let parsedArgs = args;
-        if (typeof args === "string") { try { parsedArgs = JSON.parse(args); } catch { parsedArgs = { raw: args }; } }
+        if (!fromFixture && typeof args === "string") { try { parsedArgs = JSON.parse(args); } catch { parsedArgs = { raw: args }; } }
         const startedAt = Date.now();
-        if (name) suppressCounts[name] = (suppressCounts[name] || 0) + 1;
+        const releaseProto = name && sameFrame ? pushToken(pendingProto, name) : null;
         try {
           const result = await origExecuteTool(tool, args, options);
           if (!fromFixture) report({ kind: "call", name, args: safe(parsedArgs), result: fromExecuteTool(result), startedAt, durationMs: Date.now() - startedAt, via: "api" });
@@ -207,10 +234,7 @@ export const RECORDER_SOURCE =
           if (!fromFixture) report({ kind: "call", name, args: safe(parsedArgs), ...errorFields(err), startedAt, durationMs: Date.now() - startedAt, via: "api" });
           throw err;
         } finally {
-          if (name) {
-            suppressCounts[name]--;
-            if (suppressCounts[name] <= 0) delete suppressCounts[name];
-          }
+          if (releaseProto) releaseProto();
         }
       };
     }
@@ -220,9 +244,15 @@ export const RECORDER_SOURCE =
     const ToolCtor = window.Tool;
     const proto = typeof ToolCtor === "function" ? ToolCtor.prototype : null;
     if (!proto || proto[marker] || typeof proto.execute !== "function") return;
+    // Verify the WebIDL Tool.prototype brand so an unrelated page-defined 'function Tool() {}' is never wrapped.
+    let tag;
+    try {
+      tag = proto[Symbol.toStringTag];
+    } catch {}
+    if (tag !== "Tool") return;
     const origExecute = proto.execute;
     const wrapped = async function (args, options) {
-      const fromFixture = Boolean(options && options.__playwrightWebmcp);
+      let fromFixture = Boolean(options && options.__playwrightWebmcp);
       let callOptions = options;
       if (fromFixture) {
         const { __playwrightWebmcp: _ignored, ...rest } = options;
@@ -233,9 +263,14 @@ export const RECORDER_SOURCE =
         name = this && typeof this.name === "string" ? this.name : undefined;
       } catch {}
       if (!name) return origExecute.call(this, args, callOptions);
+      // If a page wrapped Tool.prototype.execute after us, page-api.ts used __webmcpSuppressOnce without __playwrightWebmcp.
+      if (!fromFixture && consumeToken(pendingDirect, name)) fromFixture = true;
+      let sameFrame = true;
+      try {
+        if (this && "source" in this && this.source !== window) sameFrame = false;
+      } catch {}
       const startedAt = Date.now();
-      const recordedArgs = safe(args === undefined ? {} : args);
-      suppressCounts[name] = (suppressCounts[name] || 0) + 1;
+      const releaseProto = sameFrame ? pushToken(pendingProto, name) : null;
       try {
         const result = await origExecute.call(this, args, callOptions);
         // Tool#execute() resolves to a parsed JSON value (not a JSON string), so keep strings verbatim.
@@ -243,7 +278,7 @@ export const RECORDER_SOURCE =
           report({
             kind: "call",
             name,
-            args: recordedArgs,
+            args: safe(args === undefined ? {} : args),
             ...(result === undefined ? {} : { result: safe(result) }),
             startedAt,
             durationMs: Date.now() - startedAt,
@@ -252,11 +287,12 @@ export const RECORDER_SOURCE =
         }
         return result;
       } catch (err) {
-        if (!fromFixture) report({ kind: "call", name, args: recordedArgs, ...errorFields(err), startedAt, durationMs: Date.now() - startedAt, via: "api" });
+        if (!fromFixture) {
+          report({ kind: "call", name, args: safe(args === undefined ? {} : args), ...errorFields(err), startedAt, durationMs: Date.now() - startedAt, via: "api" });
+        }
         throw err;
       } finally {
-        suppressCounts[name]--;
-        if (suppressCounts[name] <= 0) delete suppressCounts[name];
+        if (releaseProto) releaseProto();
       }
     };
     wrapped.__webmcpProtoWrapped = true;

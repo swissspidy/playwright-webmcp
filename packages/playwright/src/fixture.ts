@@ -136,7 +136,19 @@ export class WebMCP {
           const result = await impl(args ?? {});
           return JSON.stringify(result === undefined ? { ok: true, undefined: true } : { ok: true, value: result });
         } catch (err) {
-          return JSON.stringify({ ok: false, error: String((err as Error)?.message ?? err) });
+          const e = err && typeof err === "object" ? (err as { name?: unknown; message?: unknown; cause?: unknown }) : undefined;
+          const errorName = typeof e?.name === "string" && e.name && e.name !== "Error" ? e.name : undefined;
+          const error = typeof e?.message === "string" ? e.message : String(err);
+          const payload: Record<string, unknown> = { ok: false, error };
+          if (errorName) payload.errorName = errorName;
+          if (e && "cause" in e && e.cause !== undefined) {
+            try {
+              payload.errorCause = JSON.parse(JSON.stringify(e.cause));
+            } catch {
+              payload.errorCause = String(e.cause);
+            }
+          }
+          return JSON.stringify(payload);
         }
       });
       await this.page.addInitScript(RECORDER_SOURCE);
@@ -289,7 +301,11 @@ export class WebMCP {
           const key = canonicalJson(args ?? {});
           const hit = entries.find((e) => e.key === key)?.call ?? (options.strict ? undefined : entries[0].call);
           if (!hit) throw new Error(`No recording of ${name} for arguments ${key}`);
-          if (hit.error) throw new Error(hit.error);
+          if (hit.error !== undefined) {
+            const err = new Error(hit.error, hit.errorCause !== undefined ? { cause: hit.errorCause } : undefined);
+            if (hit.errorName) err.name = hit.errorName;
+            throw err;
+          }
           return hit.result;
         },
         owners.get(name),
@@ -644,8 +660,14 @@ export class WebMCP {
     this.observations.recordObserved(entry, true);
     if (!outcome.ok && outcome.canceled) throw new ToolCanceledError(`Tool "${name}" was canceled: ${outcome.error}`);
     if (!outcome.ok) {
-      const err = new Error(`Tool "${name}" failed: ${outcome.error}`, outcome.errorCause !== undefined ? { cause: outcome.errorCause } : undefined);
+      const err = new Error(
+        `Tool "${name}" failed: ${outcome.error}`,
+        outcome.errorCause !== undefined ? { cause: outcome.errorCause } : undefined,
+      ) as Error & {
+        unserializableResult?: boolean;
+      };
       if (outcome.errorName) err.name = outcome.errorName;
+      if (outcome.unserializableResult) err.unserializableResult = true;
       throw err;
     }
     return outcome.result as T;

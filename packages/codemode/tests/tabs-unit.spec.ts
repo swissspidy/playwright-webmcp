@@ -322,3 +322,67 @@ test("tabAgent classifies NotFoundError staleness using ToolExecutionError when 
   });
   s2.dispose();
 });
+
+test("tabAgent skips transitional undefined-outputSchema non-nLP tools, handles empty error messages, and preserves parsed output with unwrapResults: false / navigated", async () => {
+  const f = fakeChromeWithAgent({
+    hasToolManager: true,
+    hasToolExecutionError: true,
+    tools: () => [
+      { name: "rpc_transitional", title: "", description: "", inputSchema: null, annotations: null, execute: async () => "hidden" },
+      {
+        name: "empty_err",
+        description: "Throws empty message.",
+        execute: async () => {
+          const e = new Error("");
+          e.name = "ToolExecutionError";
+          throw e;
+        },
+      },
+      {
+        name: "raw_box",
+        description: "Returns MCP content.",
+        execute: async () => ({ content: [{ type: "text", text: '{"b":2}' }] }),
+      },
+    ],
+  });
+  const source = new ChromeTabSource(1, { chrome: f.chrome, firstToolWaitMs: 0 });
+  const cm = await CodeMode.create(source, { toolWaitMs: 100, unwrapResults: false });
+  await source.settle(20, 1000);
+
+  expect(source.list().map((t) => t.name)).toEqual(["empty_err", "raw_box"]);
+  const errOutcome = await source.invoke(source.get("empty_err")!, {}, 1000);
+  expect(errOutcome).toEqual({ status: "error", error: "ToolExecutionError", errorName: "ToolExecutionError" });
+
+  // unwrapResults: false returns the already-parsed payload verbatim without unwrapping MCP content.
+  const rawRes = await cm.execute(`return await tools.raw_box({});`);
+  expect(rawRes.error).toBeUndefined();
+  expect(rawRes.result).toEqual({ content: [{ type: "text", text: '{"b":2}' }] });
+
+  // navigated + parsed: true preserves numeric strings verbatim while still unwrapping MCP content (unless unwrapResults: false).
+  const navTool = { name: "go", description: "Navigates and returns a value.", frameId: "main" };
+  const makeNavSource = (output: unknown) => ({
+    url: () => "https://shop.example/",
+    list: () => [navTool],
+    get: (name: string) => (name === "go" ? navTool : undefined),
+    invoke: async () => ({ status: "navigated" as const, url: "https://shop.example/after", output, parsed: true }),
+    waitForTool: async () => navTool,
+    settle: async () => {},
+    navigate: async () => {},
+    back: async () => true,
+    reload: async () => {},
+    onChange: () => () => {},
+  });
+  const navCm = await CodeMode.create(makeNavSource("123"), { toolWaitMs: 100 });
+  const navRes = await navCm.execute(`return await tools.go({});`);
+  expect(navRes.error).toBeUndefined();
+  expect(navRes.calls[0].outcome).toBe("navigated");
+  expect(navRes.result).toBe("123");
+
+  const navRawCm = await CodeMode.create(makeNavSource({ content: [{ type: "text", text: '{"b":2}' }] }), { toolWaitMs: 100, unwrapResults: false });
+  const navRawRes = await navRawCm.execute(`return await tools.go({});`);
+  expect(navRawRes.error).toBeUndefined();
+  expect(navRawRes.calls[0].outcome).toBe("navigated");
+  expect(navRawRes.result).toEqual({ content: [{ type: "text", text: '{"b":2}' }] });
+
+  source.dispose();
+});

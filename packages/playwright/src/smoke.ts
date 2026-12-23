@@ -186,6 +186,126 @@ export function watchPage(page: Page): SmokeWatch {
   };
 }
 
+function safeString(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    try {
+      return Object.prototype.toString.call(value);
+    } catch {
+      return "[Unserializable]";
+    }
+  }
+}
+
+function toJsonSafe(value: unknown): unknown {
+  try {
+    return JSON.parse(JSON.stringify(value === undefined ? null : value));
+  } catch {
+    return safeString(value);
+  }
+}
+
+function serializeErrorCause(value: unknown, depth = 0, seen = new Set<object>()): unknown {
+  if (value === undefined) return undefined;
+  if (value && typeof value === "object") {
+    if (seen.has(value)) return "[Circular]";
+    let tag = "";
+    try {
+      tag = Object.prototype.toString.call(value);
+    } catch {}
+    let isErrorLike = tag === "[object Error]" || tag === "[object DOMException]" || tag === "[object ToolExecutionError]";
+    if (!isErrorLike) {
+      try {
+        const isError = (Error as { isError?: (v: unknown) => boolean }).isError;
+        isErrorLike =
+          value instanceof Error || (typeof DOMException === "function" && value instanceof DOMException) || (typeof isError === "function" && isError(value));
+      } catch {}
+    }
+    if (isErrorLike) {
+      let name = "Error";
+      try {
+        const rawName = (value as { name?: unknown }).name;
+        if (typeof rawName === "string" && rawName) name = rawName;
+      } catch {}
+      let message: string | undefined;
+      try {
+        const rawMessage = (value as { message?: unknown }).message;
+        if (typeof rawMessage === "string") message = rawMessage;
+      } catch {}
+      const out: Record<string, unknown> = {
+        name,
+        message: message !== undefined ? message : safeString(value),
+      };
+      if (depth < 5) {
+        let hasCause = false;
+        let cause: unknown;
+        let unreadable = false;
+        try {
+          if ("cause" in value) {
+            cause = (value as { cause?: unknown }).cause;
+            hasCause = cause !== undefined;
+          }
+        } catch {
+          hasCause = true;
+          unreadable = true;
+        }
+        if (hasCause) {
+          if (unreadable) {
+            out.cause = "[Unreadable cause]";
+          } else {
+            seen.add(value);
+            try {
+              out.cause = serializeErrorCause(cause, depth + 1, seen);
+            } finally {
+              seen.delete(value);
+            }
+          }
+        }
+      }
+      return out;
+    }
+  }
+  return toJsonSafe(value);
+}
+
+function extractSmokeError(err: unknown): { error: string; errorName?: string; errorCause?: unknown; unserializableResult?: boolean } {
+  const e = err && typeof err === "object" ? (err as { name?: unknown; message?: unknown; cause?: unknown; unserializableResult?: unknown }) : undefined;
+  let errorName: string | undefined;
+  try {
+    if (typeof e?.name === "string" && e.name && e.name !== "Error") errorName = e.name;
+  } catch {}
+  let errorMessage: string | undefined;
+  try {
+    if (typeof e?.message === "string" && e.message) errorMessage = e.message;
+  } catch {}
+  const error = errorMessage ?? safeString(err);
+  let unserializableResult = false;
+  try {
+    unserializableResult = e?.unserializableResult === true;
+  } catch {}
+  let hasCause = false;
+  let rawCause: unknown;
+  let unreadableCause = false;
+  if (e) {
+    try {
+      if ("cause" in e) {
+        rawCause = e.cause;
+        hasCause = rawCause !== undefined;
+      }
+    } catch {
+      hasCause = true;
+      unreadableCause = true;
+    }
+  }
+  return {
+    error,
+    ...(errorName ? { errorName } : {}),
+    ...(hasCause ? { errorCause: unreadableCause ? "[Unreadable cause]" : serializeErrorCause(rawCause) } : {}),
+    ...(unserializableResult ? { unserializableResult: true } : {}),
+  };
+}
+
 /**
  * Runs generated inputs against the selected tools. Pass a `SmokeWatch` (for
  * a Playwright page, `watchPage(page)`) to have calls that change the page
@@ -199,7 +319,7 @@ export async function runSmoke(
   call: ToolCaller,
   options: SmokeOptions = {},
   watch: SmokeWatch | (() => string) = {},
-): Promise<SmokeReport & { skipped: string[]; noInputs?: string[]; excludedByTools?: string[] }> {
+): Promise<SmokeReport & { skipped: string[]; noInputs?: string[]; excludedByTools?: string[]; documentOnly?: string[] }> {
   const { url: currentUrl, requests, dialogs } = typeof watch === "function" ? { url: watch, requests: undefined, dialogs: undefined } : watch;
   const ignored = requestFilter(options.ignoreRequests);
   const firstParty = new Set(
@@ -211,6 +331,7 @@ export async function runSmoke(
   );
   const { selected, skipped } = selectSmokeTools(tools, options);
   const skippedNames = skipped.map((t) => t.name);
+  const documentOnlyNames = options.tools === undefined ? skipped.filter((t) => t.hasNaturalLanguageProperties === false).map((t) => t.name) : [];
   const excludedByTools = options.tools !== undefined && skippedNames.length ? [...skippedNames] : [];
   const noInputNames: string[] = [];
   const kinds = new Set(options.kinds ?? ["valid-minimal", "valid-full", "boundary", "invalid"]);
@@ -254,24 +375,20 @@ export async function runSmoke(
       };
       let ok = true;
       let result: unknown;
-      let error: string | undefined;
-      let errorName: string | undefined;
-      let errorCause: unknown;
-      let hasErrorCause = false;
+      let errorFields: { error: string; errorName?: string; errorCause?: unknown; unserializableResult?: boolean } | undefined;
+      let durationMs = 0;
+      let extra: Awaited<ReturnType<typeof observed>>;
       try {
-        result = await call(tool.name, generated.args);
-      } catch (err) {
-        ok = false;
-        const e = err && typeof err === "object" ? (err as { name?: unknown; message?: unknown; cause?: unknown }) : undefined;
-        error = String(e?.message ?? err);
-        if (typeof e?.name === "string" && e.name && e.name !== "Error") errorName = e.name;
-        if (e && "cause" in e && e.cause !== undefined) {
-          errorCause = e.cause;
-          hasErrorCause = true;
+        try {
+          result = await call(tool.name, generated.args);
+        } catch (err) {
+          ok = false;
+          errorFields = extractSmokeError(err);
         }
+        durationMs = Date.now() - startedAt;
+      } finally {
+        extra = await observed();
       }
-      const durationMs = Date.now() - startedAt;
-      const extra = await observed();
       runs.push({
         tool: tool.name,
         kind: generated.kind,
@@ -280,7 +397,7 @@ export async function runSmoke(
         annotations: tool.annotations ?? null,
         ...(tool.outputSchema != null ? { outputSchema: tool.outputSchema } : {}),
         ok,
-        ...(ok ? { result } : { error, ...(errorName ? { errorName } : {}), ...(hasErrorCause ? { errorCause } : {}) }),
+        ...(ok ? { result } : errorFields!),
         durationMs,
         ...extra,
       });
@@ -295,5 +412,6 @@ export async function runSmoke(
     skipped: skippedNames,
     ...(noInputNames.length ? { noInputs: noInputNames } : {}),
     ...(excludedByTools.length ? { excludedByTools } : {}),
+    ...(documentOnlyNames.length ? { documentOnly: documentOnlyNames } : {}),
   };
 }

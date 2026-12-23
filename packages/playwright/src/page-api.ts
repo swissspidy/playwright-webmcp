@@ -41,7 +41,8 @@ export interface PageErrorDetails {
   canceled: boolean;
 }
 
-export type PageExecuteOutcome = { ok: true; result: unknown } | { ok: false; error: string; errorName?: string; errorCause?: unknown; canceled?: boolean };
+export type PageExecuteOutcome =
+  { ok: true; result: unknown } | { ok: false; error: string; errorName?: string; errorCause?: unknown; canceled?: boolean; unserializableResult?: boolean };
 
 export interface PageApi {
   /** Whether this frame has a WebMCP API at all. */
@@ -92,30 +93,85 @@ export function installPageApi(): void {
     ).toolManager;
   const aborts: Record<string, AbortController | "aborted"> = Object.create(null);
 
+  function safeString(value: unknown): string {
+    try {
+      return String(value);
+    } catch {
+      try {
+        return Object.prototype.toString.call(value);
+      } catch {
+        return "[Unserializable]";
+      }
+    }
+  }
+
   function toJson(value: unknown): unknown {
     try {
       return JSON.parse(JSON.stringify(value === undefined ? null : value));
     } catch {
-      return String(value);
+      return safeString(value);
     }
   }
 
-  function serializeCause(value: unknown, depth = 0): unknown {
+  function serializeCause(value: unknown, depth = 0, seen = new Set<object>()): unknown {
     if (value === undefined) return undefined;
-    if (depth < 5 && value && typeof value === "object") {
-      const tag = Object.prototype.toString.call(value);
-      const isErrorLike =
-        value instanceof Error ||
-        (typeof DOMException === "function" && value instanceof DOMException) ||
-        tag === "[object Error]" ||
-        tag === "[object DOMException]";
+    if (value && typeof value === "object") {
+      if (seen.has(value)) return "[Circular]";
+      let tag = "";
+      try {
+        tag = Object.prototype.toString.call(value);
+      } catch {}
+      let isErrorLike = tag === "[object Error]" || tag === "[object DOMException]" || tag === "[object ToolExecutionError]";
+      if (!isErrorLike) {
+        try {
+          const isError = (Error as { isError?: (v: unknown) => boolean }).isError;
+          isErrorLike =
+            value instanceof Error ||
+            (typeof DOMException === "function" && value instanceof DOMException) ||
+            (typeof isError === "function" && isError(value));
+        } catch {}
+      }
       if (isErrorLike) {
-        const e = value as { name?: unknown; message?: unknown; cause?: unknown };
+        let name = "Error";
+        try {
+          const rawName = (value as { name?: unknown }).name;
+          if (typeof rawName === "string" && rawName) name = rawName;
+        } catch {}
+        let message: string | undefined;
+        try {
+          const rawMessage = (value as { message?: unknown }).message;
+          if (typeof rawMessage === "string") message = rawMessage;
+        } catch {}
         const out: Record<string, unknown> = {
-          name: typeof e.name === "string" && e.name ? e.name : "Error",
-          message: typeof e.message === "string" ? e.message : String(value),
+          name,
+          message: message !== undefined ? message : safeString(value),
         };
-        if ("cause" in e && e.cause !== undefined) out.cause = serializeCause(e.cause, depth + 1);
+        if (depth < 5) {
+          let hasCause = false;
+          let cause: unknown;
+          let unreadable = false;
+          try {
+            if ("cause" in value) {
+              cause = (value as { cause?: unknown }).cause;
+              hasCause = cause !== undefined;
+            }
+          } catch {
+            hasCause = true;
+            unreadable = true;
+          }
+          if (hasCause) {
+            if (unreadable) {
+              out.cause = "[Unreadable cause]";
+            } else {
+              seen.add(value);
+              try {
+                out.cause = serializeCause(cause, depth + 1, seen);
+              } finally {
+                seen.delete(value);
+              }
+            }
+          }
+        }
         return out;
       }
     }
@@ -124,15 +180,35 @@ export function installPageApi(): void {
 
   function describeError(err: unknown): PageErrorDetails {
     const e = err && typeof err === "object" ? (err as { name?: unknown; message?: unknown; cause?: unknown }) : undefined;
-    const errorName = typeof e?.name === "string" && e.name ? e.name : undefined;
-    const error = typeof e?.message === "string" && e.message ? e.message : String(err);
+    let errorName: string | undefined;
+    try {
+      if (typeof e?.name === "string" && e.name) errorName = e.name;
+    } catch {}
+    let errorMessage: string | undefined;
+    try {
+      if (typeof e?.message === "string" && e.message) errorMessage = e.message;
+    } catch {}
+    const error = errorMessage ?? safeString(err);
     // Only a top-level AbortError is a platform cancel; a userland AbortError wrapped in ToolExecutionError is a tool failure.
     const canceled = errorName === "AbortError";
-    const hasCause = Boolean(e && "cause" in e && e.cause !== undefined);
+    let hasCause = false;
+    let rawCause: unknown;
+    let unreadableCause = false;
+    if (e) {
+      try {
+        if ("cause" in e) {
+          rawCause = e.cause;
+          hasCause = rawCause !== undefined;
+        }
+      } catch {
+        hasCause = true;
+        unreadableCause = true;
+      }
+    }
     return {
       error,
       ...(errorName ? { errorName } : {}),
-      ...(hasCause ? { errorCause: serializeCause(e!.cause) } : {}),
+      ...(hasCause ? { errorCause: unreadableCause ? "[Unreadable cause]" : serializeCause(rawCause) } : {}),
       canceled,
     };
   }
@@ -167,6 +243,7 @@ export function installPageApi(): void {
     if (!mc || typeof mc.getTools !== "function") return { ok: false, error: "No WebMCP API in this frame" };
     const { abortToken } = options;
     let controller: AbortController | undefined;
+    let directToolExecute = false;
     try {
       const tool = await findTool(name);
       if (!tool) return { ok: false, error: `No WebMCP tool named "${name}" is registered` };
@@ -183,6 +260,7 @@ export function installPageApi(): void {
         }
       ).execute;
       if (typeof toolExecute === "function") {
+        directToolExecute = true;
         if (toolExecute.__webmcpProtoWrapped) {
           const raw: unknown = await toolExecute.call(tool, args, { __playwrightWebmcp: true, ...(signal ? { signal } : {}) } as never);
           return { ok: true, result: raw === undefined ? undefined : toJson(raw) };
@@ -201,7 +279,10 @@ export function installPageApi(): void {
       }
       return { ok: false, error: "No WebMCP execute() API in this frame" };
     } catch (err) {
-      return { ok: false, ...describeError(err) };
+      const details = describeError(err);
+      const hasToolExecutionError = typeof (window as unknown as { ToolExecutionError?: unknown }).ToolExecutionError === "function";
+      const unserializableResult = directToolExecute && hasToolExecutionError && details.errorName === "OperationError";
+      return { ok: false, ...details, ...(unserializableResult ? { unserializableResult: true } : {}) };
     } finally {
       if (abortToken !== undefined) delete aborts[abortToken];
     }

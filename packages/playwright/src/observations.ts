@@ -130,11 +130,19 @@ export class ObservationStore {
     twin.via = fromCdp && ownInvocation ? cdp.via : this.ownInvocations.has(twin) ? twin.via : page.via;
     if (twin.result === undefined && cdp.result !== undefined && cdp.result !== "undefined") twin.result = cdp.result;
     if (!twin.error && cdp.error) twin.error = cdp.error;
-    if (!twin.errorName && (page.errorName || cdp.errorName)) twin.errorName = page.errorName ?? cdp.errorName;
-    if (twin.errorCause === undefined && (page.errorCause !== undefined || cdp.errorCause !== undefined)) {
-      twin.errorCause = page.errorCause !== undefined ? page.errorCause : cdp.errorCause;
+    if (cdp.canceled || page.canceled) {
+      twin.canceled = true;
+      if (twin.errorName === "ToolExecutionError") {
+        delete twin.errorName;
+        delete twin.errorCause;
+      }
     }
-    if (call.canceled || cdp.canceled) twin.canceled = true;
+    if (!twin.canceled) {
+      if (!twin.errorName && (page.errorName || cdp.errorName)) twin.errorName = page.errorName ?? cdp.errorName;
+      if (twin.errorCause === undefined && (page.errorCause !== undefined || cdp.errorCause !== undefined)) {
+        twin.errorCause = page.errorCause !== undefined ? page.errorCause : cdp.errorCause;
+      }
+    }
   }
 
   calls(): RecordedCall[] {
