@@ -280,10 +280,9 @@ test("generateArguments avoids schema-invalid boundaries and respects exclusive/
   assert.equal((sampleValue({ type: "array", minItems: 1e9, items: { type: "string" } }) as unknown[]).length, 1_000);
 });
 
-test("toPlaywrightTest preserves chronological order of direct calls around promptApi.run()", () => {
+test("toPlaywrightTest preserves chronological order of direct and agent calls", () => {
   const src = toPlaywrightTest({
     name: "ordered",
-    prompt: "Find hats",
     calls: [
       { name: "setup", args: { x: 1 }, via: "fixture", startedAt: 1, durationMs: 1 },
       { name: "search", args: { q: "hat" }, via: "agent", startedAt: 2, durationMs: 1 },
@@ -291,10 +290,11 @@ test("toPlaywrightTest preserves chronological order of direct calls around prom
     ],
   });
   const setupIdx = src.indexOf('webmcp.call("setup"');
-  const promptIdx = src.indexOf('promptApi.run("Find hats")');
+  const searchIdx = src.indexOf('webmcp.call("search"');
   const cleanupIdx = src.indexOf('webmcp.call("cleanup"');
-  assert.ok(setupIdx !== -1 && promptIdx !== -1 && cleanupIdx !== -1);
-  assert.ok(setupIdx < promptIdx && promptIdx < cleanupIdx);
+  assert.ok(setupIdx !== -1 && searchIdx !== -1 && cleanupIdx !== -1);
+  assert.ok(setupIdx < searchIdx && searchIdx < cleanupIdx);
+  assert.match(src, /webmcp\.call\("search",[\s\S]*\/\/ originally made by the agent/);
 });
 
 test("diffContracts and renderToolDocs handle key order and malformed schemas safely", () => {

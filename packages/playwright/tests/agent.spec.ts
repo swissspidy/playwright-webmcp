@@ -1,3 +1,4 @@
+import { toEvalCase } from "@swissspidy/webmcp-lint";
 import { test, expect, runAgent, toolsForAgent, type AgentGenerator, type AgentTool } from "../src/index.js";
 
 const evalCase = {
@@ -122,6 +123,18 @@ test.describe("bring your own agent", () => {
     const tools = await toolsForAgent(webmcp, { toolNames: ["add_to_cart"] });
     await expect(tools[0].execute({ productId: 999 })).rejects.toThrow(/Unknown product 999/);
     expect(webmcp.calls().at(-1)).toMatchObject({ name: "add_to_cart", via: "agent", error: expect.stringMatching(/Unknown product/) });
+  });
+
+  test("a recording of an agent run drafts an eval case that the same run passes", async ({ page, webmcp }) => {
+    await page.goto("/");
+    const agent = scriptedGenerator(await toolsForAgent(webmcp), []);
+    await runAgent(webmcp, agent, "Put a hat in my cart");
+    const drafted = toEvalCase(webmcp.calls(), { name: "buy a hat", prompt: "Put a hat in my cart", argumentsMode: "types" });
+    expect(drafted.expectedCall).toEqual([
+      { functionName: "search_products", arguments: { query: { $type: "string" } } },
+      { functionName: "add_to_cart", arguments: { productId: { $type: "number" }, quantity: { $type: "number" } } },
+    ]);
+    await expect(webmcp).toPassEval(drafted, { agent });
   });
 
   test("toPassEval rejects receivers without an agent", async ({ webmcp }) => {

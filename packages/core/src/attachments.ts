@@ -8,7 +8,6 @@ export const ATTACHMENTS = {
   lint: "webmcp-lint",
   snapshot: "webmcp-snapshot",
   calls: "webmcp-calls",
-  promptApi: "webmcp-prompt-api",
   smoke: "webmcp-smoke",
   contract: "webmcp-contract",
   toolSnapshots: "webmcp-tool-snapshots",

@@ -117,12 +117,12 @@ const calls: RecordedCall[] = [
 ];
 
 test("codegen renders a runnable test", () => {
-  const src = toPlaywrightTest({ name: "search", url: "/shop", calls, prompt: "Find hats" });
+  const src = toPlaywrightTest({ name: "search", url: "/shop", calls });
   assert.match(src, /import \{ test, expect \} from "@swissspidy\/playwright-webmcp";/);
   assert.match(src, /await page.goto\("\/shop"\);/);
-  assert.match(src, /async \(\{ page, webmcp, promptApi \}\)/);
-  assert.match(src, /const run = await promptApi.run\("Find hats"\);/);
+  assert.match(src, /async \(\{ page, webmcp \}\)/);
   assert.match(src, /await webmcp.call\("search_products", \{\s+query: "red"\s+\}\);/);
+  assert.match(src, /await webmcp.call\("search_products", \{\s+query: "hat"\s+\}\); \/\/ originally made by the agent/);
   assert.match(src, /expect\(webmcp\).toMatchCalls\(/);
 });
 

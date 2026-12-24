@@ -32,7 +32,6 @@ import { CdpCollector, DEFAULT_CALL_TIMEOUT_MS } from "./cdp.js";
 import { describeError, reconstructError } from "./error-utils.js";
 import { ObservationStore } from "./observations.js";
 import { inPage } from "./page-api.js";
-import { PromptApiHarness } from "./prompt-api.js";
 import { canonicalJson, createDebug, decodeCdpOutput, sleep } from "./protocol.js";
 import { RECORDER_SOURCE, WAIT_TRACKER_SOURCE } from "./recorder.js";
 import { runSmoke, watchPage, type SmokeOptions, type SmokeRunReport } from "./smoke.js";
@@ -756,8 +755,6 @@ export class WebMCP {
 
 export interface WebMCPFixtures {
   webmcp: WebMCP;
-  /** Chrome's on-device model (the Prompt API) driving the page's tools; created only when a test asks for it. */
-  promptApi: PromptApiHarness;
 }
 
 export interface WebMCPFixtureOptions {
@@ -766,10 +763,10 @@ export interface WebMCPFixtureOptions {
 
 /**
  * Set WEBMCP_CDP to a DevTools endpoint (e.g. http://localhost:9222) to run
- * tests in a Chrome you launched yourself, with the WebMCP and Prompt API
- * flags enabled in that profile. Playwright's own launch uses a fresh profile
- * where chrome://flags settings do not apply; pass `--enable-features=WebMCP`
- * through `launchOptions.args` there instead.
+ * tests in a Chrome you launched yourself, with WebMCP flags enabled in that
+ * profile. Playwright's own launch uses a fresh profile where chrome://flags
+ * settings do not apply; pass `--enable-features=WebMCP` through
+ * `launchOptions.args` there instead.
  */
 const baseWithCdp = process.env.WEBMCP_CDP
   ? base.extend<{}, { browser: Browser }>({
@@ -791,8 +788,5 @@ export const test = baseWithCdp.extend<WebMCPFixtures & WebMCPFixtureOptions>({
     await instance.install();
     await use(instance);
     await instance.flush();
-  },
-  promptApi: async ({ webmcp }, use) => {
-    await use(new PromptApiHarness(webmcp));
   },
 });
