@@ -1,5 +1,22 @@
 # @swissspidy/webmcp-audit
 
+## 0.9.0
+
+### Minor Changes
+
+- [#155](https://github.com/swissspidy/playwright-webmcp/pull/155) [`e592db0`](https://github.com/swissspidy/playwright-webmcp/commit/e592db02e931f3009f2e509ea6b1216f704d288f) Thanks [@swissspidy](https://github.com/swissspidy)! - Prepare for `Tool#execute()`, `ToolExecutionError`, and `undefined` → `null` coercion, and drop the speculative `window.getTools()` probe.
+  
+  - `@swissspidy/webmcp-lint`: remove the non-standard `window.getTools()` probe from `collectFrame()`; add optional `errorName`, `errorCause`, and `unserializableResult` fields to `RecordedCall` / `SmokeRun`; report `unserializableResult` rejections as `result-not-serializable` in `judgeRun()`; and clarify `result-contains-null` guidance for top-level `null` (noting that `Tool#execute()` coerces `undefined` return values on natural-language tools to `null`, shifting void nLP tools from `result-undefined` (`warning`) to `result-contains-null` (`error`)).
+  - `@swissspidy/playwright-webmcp`: switch `PageTool` from deprecated `WebMCP.RegisteredTool` to `WebMCP.Tool`; remove the `window.getTools()` probe; prefer `tool.execute()` over `document.modelContext.executeTool()` on the page-API path; wrap WebIDL `window.Tool.prototype.execute` in the in-page recorder using one-shot suppression tokens (without hijacking unrelated page-defined `Tool` globals or double-recording wrapped/fixture calls); preserve `errorName` and JSON-safe `errorCause` (including `Error`/`DOMException`/`ToolExecutionError` causes, cycles, and throwing getters) across `PageApi`, `recorder`, `ObservationStore`, `webmcp.call()` (page-API path, since CDP does not yet expose `ToolExecutionError.cause`), `replay()`, and `runSmoke()` while keeping `canceled` strictly for platform `AbortError` or aborted signals; flag `unserializableResult` only when `Tool#execute()` rejects with `OperationError` in a build with `ToolExecutionError`; and skip document-only tools (`hasNaturalLanguageProperties: false`) in `selectSmokeTools()` (reported as `documentOnly` on `runSmoke()`).
+  - `@swissspidy/webmcp-audit`: report document-only smoke skips clearly in `renderMarkdown()` instead of suggesting `readOnlyHint` or `--all-tools`.
+  - `@swissspidy/webmcp-codemode`: prefer `tool.execute()` over `document.modelContext.executeTool()` in `tabAgent` and mark its already-decoded output with `parsed: true` so `unwrapResult()` does not double-parse literal strings such as `"123"` or `"true"`; treat `NotFoundError` from `tool.execute()` as `stale` without a message regex when `ToolExecutionError` exists (and forward `errorName` on `InvokeOutcome`); skip document-only (non-nLP) `ToolManagerTool` registrations; fall back to `String(err)` when `ToolExecutionError.message` is empty; and forward the `debugging` annotation.
+
+### Patch Changes
+
+- Updated dependencies [[`5947be9`](https://github.com/swissspidy/playwright-webmcp/commit/5947be9da32ead2610e8d7f4693e40100c4b4682), [`d578dbc`](https://github.com/swissspidy/playwright-webmcp/commit/d578dbcc8730f46067c00be85c9d11efa2d21758), [`9ba85a3`](https://github.com/swissspidy/playwright-webmcp/commit/9ba85a316552356a6f04672df275a30b540d2a4c), [`e592db0`](https://github.com/swissspidy/playwright-webmcp/commit/e592db02e931f3009f2e509ea6b1216f704d288f), [`0ab789b`](https://github.com/swissspidy/playwright-webmcp/commit/0ab789bc9dcda90cf62b78bcc50e908168d11670)]:
+  - @swissspidy/playwright-webmcp@0.9.0
+  - @swissspidy/webmcp-lint@0.9.0
+
 ## 0.8.1
 
 ### Patch Changes

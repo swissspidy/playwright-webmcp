@@ -1,5 +1,30 @@
 # @swissspidy/eslint-plugin-webmcp
 
+## 0.9.0
+
+### Minor Changes
+
+- [#150](https://github.com/swissspidy/playwright-webmcp/pull/150) [`d578dbc`](https://github.com/swissspidy/playwright-webmcp/commit/d578dbcc8730f46067c00be85c9d11efa2d21758) Thanks [@swissspidy](https://github.com/swissspidy)! - Add the `no-unknown-annotations` rule (warning, on by default):
+  
+  - `@swissspidy/webmcp-lint`: flag own enumerable annotation keys outside WebMCP's `ToolAnnotations` (and CDP-domain spellings), with tailored guidance for MCP-only annotations (`destructiveHint` → replace with `consequentialHint` or remove when already set, `idempotentHint` and `openWorldHint` → remove, `title` → move to the tool's `title` field or remove) and an `allow` option for extra keys. Consolidate the known annotation keys in `annotations.ts`, export `SPEC_ANNOTATION_KEYS`, `KNOWN_ANNOTATION_KEYS`, and `SpecAnnotationKey`, and restrict `toolHints()` (and therefore `isReadOnlyTool()`) to own properties.
+  - `@swissspidy/eslint-plugin-webmcp`: expose `webmcp/no-unknown-annotations` in `configs.recommended` and resolve its `/annotations/<key>` paths directly as single annotation keys (including keys containing `/` or `""`) so findings point at the offending annotation value and are not suppressed by a dynamic `inputSchema`.
+
+- [#152](https://github.com/swissspidy/playwright-webmcp/pull/152) [`9ba85a3`](https://github.com/swissspidy/playwright-webmcp/commit/9ba85a316552356a6f04672df275a30b540d2a4c) Thanks [@swissspidy](https://github.com/swissspidy)! - Complete `outputSchema` parity and harden invisible-character detection:
+  
+  - `@swissspidy/webmcp-lint`: scan `outputSchema` recursively in `description-injection` (reporting `/outputSchema/...` paths), include `path: "/outputSchema"` when `schema-shape` flags a non-object `outputSchema`, and render `outputSchema` in `renderToolDocs()`. Expand `detectInjection()` to check Unicode `Default_Ignorable_Code_Point` (excluding routine emoji ZWJ/VS15/VS16/keycap sequences and without double-counting bidi overrides) and report lone UTF-16 surrogates as `kind: "lone-surrogate"`.
+  - `@swissspidy/eslint-plugin-webmcp`: extract `outputSchema` (both flat and under `naturalLanguageProperties`), route `/outputSchema/...` findings in `schema-shape`, `schema-no-null-literals`, and `description-injection` to `outputSchema` independently of `inputSchema`, and check `outputSchema` descriptions in `webmcp/no-interpolated-text` (adding `"output"` to its `fields` option, enabled by default).
+
+- [#153](https://github.com/swissspidy/playwright-webmcp/pull/153) [`0ab789b`](https://github.com/swissspidy/playwright-webmcp/commit/0ab789bc9dcda90cf62b78bcc50e908168d11670) Thanks [@swissspidy](https://github.com/swissspidy)! - Add `ToolManagerTool` parity, document-only tool handling, and `no-legacy-api` / `no-flat-tool-properties` ESLint rules.
+  
+  - `@swissspidy/webmcp-lint`: unwrap `naturalLanguageProperties` in `snapshotFromTools()` / `lintTools()` (exporting `NaturalLanguagePropertiesLike`), record `hasNaturalLanguageProperties: false` in `collectFrame()` and `snapshotFromTools()` for `ToolManagerTool` registrations without `naturalLanguageProperties`, skip those document-to-document-only tools in agent-facing rules (`description-missing`, `description-length`, `description-when-to-use`, `similar-descriptions`, `naming-consistency`, `tool-title-missing`, `annotations-explicit`, `too-many-tools`, `capability-trifecta`, `tool-shadowing`), `toToolsSchema()`, and `computeCoverage()`, and preserve `hasNaturalLanguageProperties: false` in `toContract()` and `renderToolDocs()`.
+  - `@swissspidy/playwright-webmcp`: reconcile `hasNaturalLanguageProperties` during CDP snapshot collection (avoiding cross-frame fallback onto document-only tools and clearing the flag when same-frame CDP metadata establishes natural-language properties).
+  - `@swissspidy/eslint-plugin-webmcp`: treat `window.toolManager.registerTool()` calls and `ToolManagerTool`-typed literals without `naturalLanguageProperties` as document-only tools, and add two recommended `error` rules: `webmcp/no-flat-tool-properties` (flags top-level `title`, `description`, `inputSchema`, `outputSchema` and `annotations` that WebIDL silently ignores on `ToolManagerTool`) and `webmcp/no-legacy-api` (flags removed `navigator.modelContext`, `provideContext()`, `clearContext()` and `unregisterTool()`).
+
+### Patch Changes
+
+- Updated dependencies [[`5947be9`](https://github.com/swissspidy/playwright-webmcp/commit/5947be9da32ead2610e8d7f4693e40100c4b4682), [`d578dbc`](https://github.com/swissspidy/playwright-webmcp/commit/d578dbcc8730f46067c00be85c9d11efa2d21758), [`9ba85a3`](https://github.com/swissspidy/playwright-webmcp/commit/9ba85a316552356a6f04672df275a30b540d2a4c), [`e592db0`](https://github.com/swissspidy/playwright-webmcp/commit/e592db02e931f3009f2e509ea6b1216f704d288f), [`0ab789b`](https://github.com/swissspidy/playwright-webmcp/commit/0ab789bc9dcda90cf62b78bcc50e908168d11670)]:
+  - @swissspidy/webmcp-lint@0.9.0
+
 ## 0.8.1
 
 ### Patch Changes
