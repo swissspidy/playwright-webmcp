@@ -332,22 +332,12 @@ export const expect = baseExpect.extend({
   },
 
   async toPassEval(received: unknown, evalCase: EvalCase, options: EvalRunOptions & { agent?: EvalAgent } = {}) {
-    // Two receivers: the promptApi fixture (an agent that knows its page), or the webmcp fixture with `{ agent }`.
-    const harness = received as { run?: unknown; webmcp?: WebMCP } | null;
-    let webmcp: WebMCP;
-    let agent: EvalAgent;
-    const { agent: given, ...evalOptions } = options;
-    if (harness && typeof harness.run === "function" && harness.webmcp) {
-      webmcp = harness.webmcp;
-      agent = harness as unknown as EvalAgent;
-    } else {
-      webmcp = resolve(received, "toPassEval");
-      if (!isEvalAgent(given)) {
-        throw new TypeError(
-          "toPassEval needs an agent: expect(webmcp).toPassEval(evalCase, { agent }) with an AI SDK agent, an object with generate() or run(), or an async function; or expect(promptApi).toPassEval(evalCase)",
-        );
-      }
-      agent = given;
+    const webmcp = resolve(received, "toPassEval");
+    const { agent, ...evalOptions } = options;
+    if (!isEvalAgent(agent)) {
+      throw new TypeError(
+        "toPassEval needs an agent: expect(webmcp).toPassEval(evalCase, { agent }) with an AI SDK agent, an object with generate() or run(), or an async function",
+      );
     }
     const result = await evaluateAgent(webmcp, agent, evalCase, evalOptions);
     const label = evalCase.name ?? evalCase.messages.map((m) => ("content" in m ? m.content : m.type)).join(" / ");

@@ -32,8 +32,6 @@ export {
   type EvalRunOptions,
   type EvalRunResult,
 } from "./agent.js";
-export { PromptApiHarness, normalizeRunOptions, type PromptApiRunOptions, type PromptApiRunResult, type PromptApiCall } from "./prompt-api.js";
-export { fakeLanguageModelSource, type FakeLanguageModelPlan, type FakeTurn } from "./fake-language-model.js";
 export { expect, type ToolExpectation, type LintExpectation, type SmokeExpectation, type NativeWebMCP } from "./matchers.js";
 export { RECORDER_SOURCE } from "./recorder.js";
 export type * from "@swissspidy/webmcp-lint";

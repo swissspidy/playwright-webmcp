@@ -4,20 +4,20 @@ Testing tools for [WebMCP](https://github.com/webmachinelearning/webmcp) tool su
 
 The shape is deliberately the same as axe-core: one engine that judges tool definitions, thin adapters around it for wherever those definitions live (source files, a live page in a test, a URL).
 
-| Package                                                      | What it is                                                                                                                                                                                                                                                                                                   |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [`@swissspidy/webmcp-lint`](packages/core)                   | The engine: snapshot model, rules, `lint()` and `lintTools()`, a `webmcp-lint` CLI for `tools.json` files, the `webmcp-evals` argument matcher, and a trajectory matcher with the CLI's exact semantics plus a lenient mode. No dependencies, no browser.                                                    |
-| [`@swissspidy/eslint-plugin-webmcp`](packages/eslint-plugin) | The tool-scoped rules as ESLint rules, run statically against `registerTool()`, `useWebMCP()`, Angular's WebMCP APIs and your own wrappers, and against `<form toolname>` in JSX. Loads in oxlint too. `webmcp.configs.recommended` and done.                                                                |
-| [`@swissspidy/playwright-webmcp`](packages/playwright)       | `test`/`expect` with a `webmcp` fixture: discover tools in every frame, call them, record calls, lint, mock, drive the on-device model, and run evals cases. Runs against the browser's own WebMCP implementation, and ships a reporter that writes suite-wide `tools.json`, `coverage.json` and `TOOLS.md`. |
-| [`@swissspidy/webmcp-audit`](packages/audit)                 | CLI and library that crawls a site, lints every page, calls read-only tools with schema-derived inputs, detects cross-page drift, and diffs against a baseline run. Point it at a URL.                                                                                                                       |
-| [`@swissspidy/webmcp-codemode`](packages/codemode)           | Code mode for WebMCP: the model writes one script that calls a page's tools, run in a QuickJS sandbox that drives Chromium and follows the page across navigations. An MCP server (`npx -p playwright -p @swissspidy/webmcp-codemode webmcp-codemode --url ...`) and a library. Experimental.                |
+| Package                                                      | What it is                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`@swissspidy/webmcp-lint`](packages/core)                   | The engine: snapshot model, rules, `lint()` and `lintTools()`, a `webmcp-lint` CLI for `tools.json` files, the `webmcp-evals` argument matcher, and a trajectory matcher with the CLI's exact semantics plus a lenient mode. No dependencies, no browser.                                     |
+| [`@swissspidy/eslint-plugin-webmcp`](packages/eslint-plugin) | The tool-scoped rules as ESLint rules, run statically against `registerTool()`, `useWebMCP()`, Angular's WebMCP APIs and your own wrappers, and against `<form toolname>` in JSX. Loads in oxlint too. `webmcp.configs.recommended` and done.                                                 |
+| [`@swissspidy/playwright-webmcp`](packages/playwright)       | `test`/`expect` with a `webmcp` fixture: discover tools in every frame, call them, record calls, lint, mock, and run evals cases. Runs against the browser's own WebMCP implementation, and ships a reporter that writes suite-wide `tools.json`, `coverage.json` and `TOOLS.md`.             |
+| [`@swissspidy/webmcp-audit`](packages/audit)                 | CLI and library that crawls a site, lints every page, calls read-only tools with schema-derived inputs, detects cross-page drift, and diffs against a baseline run. Point it at a URL.                                                                                                        |
+| [`@swissspidy/webmcp-codemode`](packages/codemode)           | Code mode for WebMCP: the model writes one script that calls a page's tools, run in a QuickJS sandbox that drives Chromium and follows the page across navigations. An MCP server (`npx -p playwright -p @swissspidy/webmcp-codemode webmcp-codemode --url ...`) and a library. Experimental. |
 
 ## Which one do I need?
 
 | You want to                                                                            | Use                                                                                                                                                         |
 | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | See problems in the editor and fail `eslint` on CI                                     | `@swissspidy/eslint-plugin-webmcp`. Catches per-tool problems (names, descriptions, schemas, injection) in source, before a browser runs anything.          |
-| Test tools end to end: shapes, behaviour, agent trajectories, contracts                | `@swissspidy/playwright-webmcp`. The whole page, every frame, real executions, the on-device model, `webmcp-evals` cases.                                   |
+| Test tools end to end: shapes, behaviour, agent trajectories, contracts                | `@swissspidy/playwright-webmcp`. The whole page, every frame, real executions, `webmcp-evals` cases.                                                        |
 | Check a site you do not have the source or tests for                                   | `@swissspidy/webmcp-audit https://...`. Crawls, lints, optionally calls read-only tools, reports drift and baseline changes.                                |
 | Lint a `tools.json`, a snapshot, or definitions from your own driver or tests          | `@swissspidy/webmcp-lint`: `lintTools()`, the `@swissspidy/webmcp-lint` CLI, or `collectFrame` + `snapshotFromFrames()` with Puppeteer, WebDriver or jsdom. |
 | Let an agent use a site's WebMCP tools by writing scripts instead of one call per turn | `@swissspidy/webmcp-codemode`. Fewer turns across pages, and large tool results reduced in the sandbox before the model sees them.                          |
@@ -75,13 +75,9 @@ Eval cases are files you write, in the format `webmcp-evals` reads. Playwright r
 import cases from "./evals.json" with { type: "json" };
 
 for (const evalCase of cases) {
-  test(evalCase.name, async ({ page, promptApi }) => {
+  test(evalCase.name, async ({ page, webmcp }) => {
     await page.goto("/");
-    test.skip(
-      (await promptApi.availability()) === "unavailable",
-      "needs Chrome with the Prompt API",
-    );
-    await expect(promptApi).toPassEval(evalCase); // or expect(webmcp).toPassEval(evalCase, { agent }), see below
+    await expect(webmcp).toPassEval(evalCase, { agent }); // see Agents below
   });
 }
 ```
@@ -103,7 +99,7 @@ export default defineConfig({
 
 ## The fixture
 
-`webmcp` is available in every test, and `promptApi` next to it for tests that want the on-device model (see [Agents](#agents)). The browser has to implement WebMCP (`document.modelContext`); the fixture does not polyfill it. Before navigation `webmcp` installs a **recorder** that wraps registration and execution so calls made by page scripts or in-page agents are captured.
+`webmcp` is available in every test. The browser has to implement WebMCP (`document.modelContext`); the fixture does not polyfill it. Before navigation `webmcp` installs a **recorder** that wraps registration and execution so calls made by page scripts or in-page agents are captured.
 
 | Method                                                                           | Purpose                                                                                                                                                                           |
 | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -205,7 +201,7 @@ On browsers without the domain the collector stays off and everything falls back
 | `toRegisterToolsWithin(ms)`                                  | `webmcp` or `page`                | Time to first tool registration.                                    |
 | `toHaveCalledTool(name, args?)`                              | `webmcp` or `RecordedCall[]`      | `args` accepts the evals constraint operators.                      |
 | `toMatchCalls(expectedCall, { strict? })`                    | `webmcp` or `RecordedCall[]`      | Full trajectory check with `ordered`, `unordered`, `optional`.      |
-| `toPassEval(evalCase, { agent?, mode?, strict? })`           | `webmcp` or `promptApi`           | Runs the case through the agent and reconciles its calls.           |
+| `toPassEval(evalCase, { agent, mode?, strict? })`            | `webmcp`                          | Runs the case through the agent and reconciles its calls.           |
 
 `toHaveTool` and `toReachTool` re-check the page until they pass, or until their negation holds under `.not`, for the expect timeout (5 s by default, `{ timeout }` to change it), because tools register after load and native `getTools()` can lag behind a registration. `call()` waits the same way for a tool that is not there yet and throws `ToolNotFoundError` after its timeout. Snapshot-based methods such as `snapshot()`, `lint()` and `contract()` look once; call `settle()` or wait for the tool first when a page registers late.
 
@@ -220,39 +216,7 @@ Trajectory matching comes in two modes, because a Playwright assertion and an ev
 
 ## Agents
 
-Everything above tests the tool surface directly. To test what an agent does with it, `toPassEval` sends an eval case's user messages to an agent and judges the calls the fixture saw. The agent is the `promptApi` fixture for a zero-setup start, or any agent you run from Node.
-
-### The `promptApi` fixture
-
-`promptApi` drives Chrome's Prompt API (`LanguageModel`, Gemini Nano) inside the page, offering the page's WebMCP tools to the model the way an in-page agent would. It is a separate, lazy fixture: tests that do not ask for it pay nothing. It is the cheapest way to run eval cases locally, and Gemini Nano is not a strong model, so treat its verdicts as a smoke test of your descriptions rather than a benchmark.
-
-The harness speaks the tool-use protocol Chromium implements rather than the explainer's `execute` callbacks: the session is created with tool declarations (`name`, `description`, `inputSchema`) and `expectedOutputs: [{ type: "tool-call" }]`, `prompt()` answers with `tool-call` items, the harness runs each through `tool.execute()` (or `document.modelContext.executeTool()` on older builds) and prompts again with `tool-response` items (`LanguageModelToolSuccess` or `LanguageModelToolError`) until the model answers in text. Tool use is behind `chrome://flags/#prompt-api-tool-use` and is not part of any origin trial; the harness has been checked against Chromium's IDL and web tests, not against a released build with the model installed.
-
-```ts
-test("model can add to cart", async ({ page, webmcp, promptApi }) => {
-  await page.goto("/");
-  test.skip((await promptApi.availability()) === "unavailable", "needs Chrome with the Prompt API");
-
-  const result = await promptApi.run("Add two red shirts to my cart");
-  expect(result.status).toBe("ok");
-  expect(webmcp).toHaveCalledTool("add_to_cart", { quantity: { $gte: 2 } });
-
-  // Or run an evals case straight against the on-device model:
-  await expect(promptApi).toPassEval(evalCase);
-});
-```
-
-| Method                                                              | Purpose                                                                                     |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `exists()`                                                          | Whether `LanguageModel` is defined.                                                         |
-| `availability()`                                                    | `LanguageModel.availability()` for a tool-using session.                                    |
-| `run(prompt \| { prompts, systemPrompt?, toolNames?, timeoutMs? })` | One session, prompts sent in order. Calls the model makes are recorded with `via: "agent"`. |
-| `evaluate(evalCase, { mode?, strict? })`                            | Send the case's user messages and reconcile the calls against `expectedCall`.               |
-| `useFake(plan)`                                                     | Install a scripted `LanguageModel` before navigation; a test double for your own harness.   |
-
-Tool results go back to the model as a `text` result item holding JSON, with nulls stripped (Chrome rejects them); `toolResultFormat: "object"` sends an `object` item instead.
-
-### Bring your own agent
+Everything above tests the tool surface directly. To test what an agent does with it, `toPassEval` sends an eval case's user messages to an agent and judges the calls the fixture saw.
 
 The fixture is the discovery and execution half: `webmcp.tools()` lists what the page registered and `webmcp.call()` runs a tool, as Playwright's and Puppeteer's own `page.webmcp` do, except that the fixture covers every frame and records the call. `toolsForAgent(webmcp)` hands the same tools over as callables (`name`, `description`, `inputSchema`, `readOnly`, `execute()`), and every `execute()` runs in the page and is recorded with `via: "agent"`. The agent itself is yours: whatever model or framework you run from Node, and the stronger the model, the more the eval verdicts mean. With the Vercel AI SDK the mapping is one line per tool, and its `ToolLoopAgent` is accepted by `toPassEval` as it is:
 
@@ -291,7 +255,7 @@ test("a capable model completes the purchase", async ({ page, webmcp }) => {
 The cast and the type argument are what make that line compile: `@swissspidy/webmcp-lint` types schemas loosely, and `jsonSchema()` infers `unknown` for the input unless told otherwise, which `tool()` cannot reconcile with `execute`. `toPassEval` sends each user message of the case as a turn and reconciles the calls the fixture recorded meanwhile. The `agent` can be:
 
 - an object with `generate()`, like `ToolLoopAgent`: the first turn is sent as `{ prompt }`, later turns as `{ messages }` carrying the earlier turns and whatever `response.messages` came back, which is how the AI SDK continues a conversation;
-- an object with `run()`, like the `promptApi` fixture (`expect(promptApi).toPassEval(evalCase)` is the same thing without the option);
+- an object with `run()` returning an `AgentRunResult`, for custom agent runners;
 - an async function `(prompt, { tools, index, prompts, systemPrompt, signal }) => text`, called once per turn, for a loop you write yourself against any client.
 
 `runAgent(webmcp, agent, { prompts, systemPrompt?, timeoutMs? })` is the driver underneath, for tests that want the run result (`{ status, responses, calls, toolsOffered }`) rather than a verdict; a thrown error becomes `status: "error"` and running past `timeoutMs` `status: "timeout"`. `evaluateAgent(webmcp, agent, evalCase, options)` is what `toPassEval` calls. The package does not depend on the AI SDK; the mapping above is copied into `tests/ai-sdk.spec.ts`, where it runs against the SDK's mock model.
@@ -307,7 +271,7 @@ PW_CHROMIUM=/opt/google/chrome/chrome pnpm run test:e2e   # or: pnpm run test:st
 npx @swissspidy/webmcp-audit https://shop.example --executable /opt/google/chrome-unstable/chrome
 ```
 
-`test:stable` and `test:dev` default to the Linux install paths (`/opt/google/chrome/chrome`, `/opt/google/chrome-unstable/chrome`). On macOS and Windows, set `PW_CHROMIUM` to the installed Chrome binary, for example `PW_CHROMIUM="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" pnpm run test:stable`.
+`test:stable` and `test:dev` default to the Linux install paths (`/opt/google/chrome/chrome`, `/opt/google/chrome-unstable/chrome`). On macOS and Windows, set `PW_CHROMIUM` to the installed Chrome binary, for example `PW_CHROMIUM="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" pnpm run test:stable`. Set `WEBMCP_CDP=http://localhost:9222` to connect over CDP to a Chrome you launched yourself instead of launching a fresh browser.
 
 Chrome or Chromium 155 or later is required. Earlier builds took `executeTool()` input only as a JSON string and returned `inputSchema` as one; the packages no longer account for that, so calls fail there with the browser's own input error. CI runs the suites on Chrome Stable on every push, and on Chrome Dev as an informational job, because the API is still an origin trial and the dev channel is where changes land first. Things the fixture accounts for, because tests written against one build must behave the same on the next:
 
@@ -320,34 +284,7 @@ Chrome or Chromium 155 or later is required. Earlier builds took `executeTool()`
 
 When both the page hooks and the CDP domain observe the same execution, the fixture keeps one record: the page side knows a page script started it (`via: "api"`), the domain knows the fixture did (`"fixture"`), an agent driver did (`"agent"`), or nobody it can see did (`"agent"`).
 
-Three behaviours the fixture works around rather than mirrors: under load, `getTools()` in a page occasionally never resolves, so the collector bounds it and fills the frame from the registry the CDP domain reported; the `invokeTool` response can be delivered after the invocation's own events, so the collector queues its request before sending; and the top frame's aggregated `getTools()` lists a same-origin iframe's tools late or, sometimes, not at all, so the fixture collects every frame itself and `call()` reaches the frame directly, while an agent running inside the page (the `promptApi` fixture) sees only what the page sees. Set `WEBMCP_DEBUG=1` to log every CDP event and invocation to stderr when something looks off.
-
-### Running against a real model
-
-Playwright launches Chrome with a fresh profile, so settings made in `chrome://flags` do not apply. Launch Chrome Canary yourself with the flags enabled in its profile and a DevTools port, then point the tests at it:
-
-1. In Chrome Canary enable `#prompt-api`, `#prompt-api-tool-use` and `#enable-webmcp-testing`, then restart. Wait for the on-device model to finish downloading (check `chrome://components`).
-2. Start it with `--remote-debugging-port=9222`.
-3. Run `WEBMCP_CDP=http://localhost:9222 npx playwright test`.
-
-With `WEBMCP_CDP` set the fixture connects over CDP instead of launching a browser. Tests that need the model call `test.skip()` when `availability()` is `"unavailable"`, so the same suite runs everywhere.
-
-### Deterministic agent tests
-
-```ts
-await promptApi.useFake({
-  turns: [
-    {
-      match: "shirt",
-      calls: [{ name: "search_products", args: { query: "shirt" } }],
-      response: "Found {{result:0}}",
-    },
-  ],
-});
-await page.goto("/");
-```
-
-The fake speaks the same tool-call protocol as Chromium: it asks for the listed calls as `tool-call` items, waits for the `tool-response` items, and only then answers. It honours `tools`, `inputQuota`, and can simulate a build without tool use via `rejectTools: true`. It exists to test your own Prompt API wiring; a scripted model proves nothing about an eval case, so keep it out of eval suites. For deterministic agent-shaped tests without a model, a scripted function agent does the same job in Node.
+Three behaviours the fixture works around rather than mirrors: under load, `getTools()` in a page occasionally never resolves, so the collector bounds it and fills the frame from the registry the CDP domain reported; the `invokeTool` response can be delivered after the invocation's own events, so the collector queues its request before sending; and the top frame's aggregated `getTools()` lists a same-origin iframe's tools late or, sometimes, not at all, so the fixture collects every frame itself and `call()` reaches the frame directly. Set `WEBMCP_DEBUG=1` to log every CDP event and invocation to stderr when something looks off.
 
 ## Cross-origin exposure
 
@@ -362,7 +299,7 @@ Both halves of the handshake have to hold for a tool to be reachable, but only o
 
 ## Mocks and replay
 
-`mock(name, impl)` swaps a tool's implementation for one that runs in Node, so agent tests can exercise `add_to_cart` without side effects, and a `{ error }` mock reproduces backend failures. `replay(recording)` mocks every tool in a recording so calls with the same arguments return the recorded result, which turns any recording, including one made against the on-device model, into a deterministic fixture. The mock takes over inside the recorder's wrapper around the tool's `execute`, so nothing is re-registered and `unmock()` restores the original; only tools registered through `registerTool()` in the page can be mocked, which leaves declarative forms out.
+`mock(name, impl)` swaps a tool's implementation for one that runs in Node, so agent tests can exercise `add_to_cart` without side effects, and a `{ error }` mock reproduces backend failures. `replay(recording)` mocks every tool in a recording so calls with the same arguments return the recorded result, which turns any recording, including one made against a real model, into a deterministic fixture. The mock takes over inside the recorder's wrapper around the tool's `execute`, so nothing is re-registered and `unmock()` restores the original; only tools registered through `registerTool()` in the page can be mocked, which leaves declarative forms out.
 
 ## Registration timeline
 
@@ -378,7 +315,7 @@ The recorder timestamps every registration and removal relative to navigation. `
 
 - **Coverage** counts tools and parameters the recorded calls exercised. The reporter aggregates it across the suite into `coverage.json`.
 - **Score** is a 0..100 number with a breakdown: declarations (weight 40) from non-safety lint findings, runtime (30) from smoke findings when a smoke run is supplied, safety (15) from the injection, untrusted-content, capability-composition, sensitive-parameter, autosubmit, and exposure rules, and coverage (15). Errors cost 15 points of a category, warnings 5. Categories without input are left out and the rest renormalised.
-- **Codegen** renders a Playwright test from the recording, with the `promptApi` fixture's `run(prompt)` for agent-made calls when a prompt is given, and a `toMatchCalls` assertion.
+- **Codegen** renders a Playwright test from the recording, reproducing each recorded call with `webmcp.call()` and a `toMatchCalls` assertion.
 - **Docs** renders a Markdown reference of the tools with parameter tables and example calls; the reporter writes it as `TOOLS.md`.
 
 ## Injection scanning
@@ -559,7 +496,7 @@ const result = lint(snapshotFromFrames(frames, { url: page.url() }));
 
 ## Recordings and evals
 
-Every recording the fixture makes, whether from `call()`, `smoke()`, the CDP collector, or the Prompt API harness, is a list of `RecordedCall` entries: tool, arguments, result or error, timing, and who made the call. A recording is a useful regression test on its own (`toMatchCalls()` here, `webmcp-evals smoke` in the CLI), and `codegen()` renders one as a Playwright test.
+Every recording the fixture makes, whether from `call()`, `smoke()`, `runAgent()`, or the CDP collector, is a list of `RecordedCall` entries: tool, arguments, result or error, timing, and who made the call. A recording is a useful regression test on its own (`toMatchCalls()` here, `webmcp-evals smoke` in the CLI), and `codegen()` renders one as a Playwright test.
 
 A recording is not an eval, though, and this repository deliberately does not export recordings as eval cases. An eval's value is in an expectation someone chose: `$contains` instead of a literal, `optional: true` on a lookup, an unordered group where order does not matter. Recording `webmcp.call()` invocations only transcribes what the test author typed, and recording one model run only snapshots one nondeterministic trajectory. Write cases by hand and treat them as the source of truth that both Playwright and the CLI consume.
 
@@ -569,7 +506,7 @@ When a recording is a convenient starting point, `toEvalCase()` from `@swissspid
 import { writeFileSync } from "node:fs";
 import { toEvalCase } from "@swissspidy/webmcp-lint";
 
-await promptApi.run("Add two red shirts to my cart"); // or agent.run(...)
+await runAgent(webmcp, agent, "Add two red shirts to my cart");
 const draft = toEvalCase(webmcp.calls(), {
   name: "add two shirts",
   prompt: "Add two red shirts to my cart",
@@ -580,18 +517,16 @@ writeFileSync("evals.draft.json", JSON.stringify([draft], null, 2));
 
 ## Relationship to Lighthouse and DevTools
 
-Chrome reports declarative form problems as DevTools issues (missing tool name or description, parameters without a name, title or description), and Lighthouse has audits for form coverage, schema validity of declarative tools, and a listing of registered tools. The declarative rules here overlap with those on purpose so a Playwright suite can fail a pull request on the same findings. The imperative rules, page-level rules, smoke runs, contracts, and on-device runs have no Lighthouse counterpart.
+Chrome reports declarative form problems as DevTools issues (missing tool name or description, parameters without a name, title or description), and Lighthouse has audits for form coverage, schema validity of declarative tools, and a listing of registered tools. The declarative rules here overlap with those on purpose so a Playwright suite can fail a pull request on the same findings. The imperative rules, page-level rules, smoke runs, contracts, and agent eval runs have no Lighthouse counterpart.
 
 ## Status and limits
 
 - Pre-1.0. APIs will move, and the WebMCP specification itself is still changing; Chrome runs an origin trial and the API is otherwise behind `--enable-features=WebMCP`.
 - CI runs the suites on Google Chrome Stable and Dev (see [Browsers](#browsers)); the dev channel moves weekly, so that leg is informational. There is no polyfill here: a browser without `document.modelContext` sees only declarative forms in a snapshot and can execute nothing.
-- The `promptApi` harness follows Chromium's tool-use protocol as specified in its IDL and web tests; it has not been run against a released build with the on-device model and tool use enabled.
-- Page-side recording covers executions that go through `document.modelContext` in the page, including the ones the `promptApi` fixture and `toolsForAgent()` callables trigger. Calls driven by Chrome's own built-in agent are only visible through the CDP collector.
+- Page-side recording covers executions that go through `document.modelContext` in the page, including those triggered by `toolsForAgent()` callables. Calls driven by Chrome's own built-in agent are only visible through the CDP collector.
 - The declarative schema derivation follows the explainer, whose exact algorithm is still marked as TBD.
 - Types for the API itself come from the [`webmcp-types`](https://www.npmjs.com/package/webmcp-types) package, which `@swissspidy/playwright-webmcp` depends on and re-exports as `WebMCPTypes`.
 - The similarity rule is lexical. Embedding-based similarity was considered and left out for now.
-- On-device runs need Chrome Canary with the flags above; the fake model covers CI.
 
 ## License
 

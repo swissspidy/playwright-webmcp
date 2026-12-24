@@ -172,7 +172,7 @@ export interface RecordedCall {
   /**
    * "api" = executed by page code through modelContext;
    * "fixture" = executed through webmcp.call();
-   * "agent" = executed by an agent the test drove: the `promptApi` fixture, `toolsForAgent()` callables, or `runAgent()`.
+   * "agent" = executed by an agent the test drove (`toolsForAgent()` callables or `runAgent()`), or an external agent observed via CDP.
    */
   via: "api" | "fixture" | "agent";
   /** Where the call was observed: page-side hooks or the CDP WebMCP domain. Default "page". */

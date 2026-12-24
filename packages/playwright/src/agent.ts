@@ -3,9 +3,8 @@
  * `toolsForAgent()`; whatever runs them from Node (the Vercel AI SDK's
  * `ToolLoopAgent`, an Anthropic or OpenAI client, a hand-written loop) is
  * driven by `runAgent()` and judged by `evaluateAgent()`, which is what
- * `expect(webmcp).toPassEval(evalCase, { agent })` calls. The `promptApi`
- * fixture is an agent too. Calls are read back from the fixture, so nothing
- * has to report them.
+ * `expect(webmcp).toPassEval(evalCase, { agent })` calls. Calls are read back
+ * from the fixture, so nothing has to report them.
  */
 import { reconcileCalls, toolHints, type EvalCase, type JsonSchema, type ReconcileOptions, type RecordedCall } from "@swissspidy/webmcp-lint";
 import type { WebMCP } from "./fixture.js";
@@ -69,7 +68,7 @@ export interface AgentRunResult {
   toolsOffered: string[];
 }
 
-/** An agent with a `run()` method, like the `promptApi` fixture. */
+/** An agent with a `run()` method that reports its own run result. */
 export interface AgentRunner {
   run(options: AgentRunOptions | string): Promise<AgentRunResult>;
 }
@@ -98,7 +97,7 @@ export interface AgentTurn {
 /** A function called once per user turn; returning text is optional. */
 export type AgentFunction = (prompt: string, turn: AgentTurn) => Promise<unknown>;
 
-/** Anything `runAgent()` can drive: the `promptApi` fixture, an AI SDK agent, or a function. */
+/** Anything `runAgent()` can drive: a runner with `run()`, an AI SDK agent with `generate()`, or a function. */
 export type EvalAgent = AgentRunner | AgentGenerator | AgentFunction;
 
 export function isEvalAgent(value: unknown): value is EvalAgent {
@@ -160,8 +159,7 @@ export async function runAgent(webmcp: WebMCP, agent: EvalAgent, options: AgentR
       result.reason = ran.reason;
       result.responses = ran.responses ?? [];
       result.toolsOffered = ran.toolsOffered ?? [];
-      // A runner reports its own calls (the Prompt API harness records what the model did in the page);
-      // natively the CDP collector sees those executions too, so reading the fixture back would count them twice.
+      // A runner may report its own calls; when it does, avoid counting them twice alongside CDP-observed calls.
       if (Array.isArray(ran.calls)) ownCalls = ran.calls;
       if (performance.now() > runnerDeadline && result.status !== "timeout") {
         result.status = "timeout";
@@ -217,7 +215,7 @@ export async function runAgent(webmcp: WebMCP, agent: EvalAgent, options: AgentR
 }
 
 export interface EvalRunOptions extends ReconcileOptions, Omit<AgentRunOptions, "prompts"> {
-  /** Further options forwarded to a runner's run(), e.g. the Prompt API harness's toolResultFormat. */
+  /** Further options forwarded to a custom `AgentRunner.run()`. */
   [key: string]: unknown;
 }
 

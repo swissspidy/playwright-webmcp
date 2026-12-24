@@ -9,43 +9,48 @@ export interface CodegenOptions {
   /** Path passed to page.goto(). Default "/". */
   url?: string;
   calls: RecordedCall[];
-  /** When set, agent-made calls are reproduced with the promptApi fixture's run(prompt) instead of call(). */
-  prompt?: string;
   /** How arguments are asserted in toMatchCalls. Default "exact". */
   argumentsMode?: ArgumentsMode;
   /** Import specifier for the fixture. Default "@swissspidy/playwright-webmcp". */
   importFrom?: string;
 }
 
+const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+function propertyKey(key: string): string {
+  // `__proto__` in an object literal sets the prototype even when quoted; a computed key creates an own data property.
+  if (key === "__proto__") return '["__proto__"]';
+  return IDENT.test(key) ? key : JSON.stringify(key);
+}
+
+function formatJson(value: unknown, indent: string): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  const next = indent + "  ";
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]";
+    return `[\n${value.map((item) => `${next}${formatJson(item, next)}`).join(",\n")}\n${indent}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length === 0) return "{}";
+  return `{\n${entries.map(([k, v]) => `${next}${propertyKey(k)}: ${formatJson(v, next)}`).join(",\n")}\n${indent}}`;
+}
+
 function literal(value: unknown): string {
-  return (
-    JSON.stringify(value, null, 2)
-      .replace(/\n/g, "\n  ")
-      // Unquote keys that are identifiers. Not after a backslash: that quote is inside a string, not the start of a key.
-      .replace(/(?<!\\)"([A-Za-z_$][A-Za-z0-9_$]*)":/g, "$1:")
-  );
+  const normalized = JSON.parse(JSON.stringify(value ?? null) ?? "null") as unknown;
+  return formatJson(normalized, "  ");
 }
 
 export function toPlaywrightTest(options: CodegenOptions): string {
-  const { name, url = "/", calls, prompt, argumentsMode = "exact", importFrom = "@swissspidy/playwright-webmcp" } = options;
+  const { name, url = "/", calls, argumentsMode = "exact", importFrom = "@swissspidy/playwright-webmcp" } = options;
   const lines: string[] = [];
   lines.push(`import { test, expect } from ${JSON.stringify(importFrom)};`, "");
-  const firstAgentIdx = calls.findIndex((c) => c.via === "agent");
-  const hasPromptRun = Boolean(prompt && firstAgentIdx !== -1);
-  lines.push(`test(${JSON.stringify(name)}, async ({ page, webmcp${hasPromptRun ? ", promptApi" : ""} }) => {`);
+  lines.push(`test(${JSON.stringify(name)}, async ({ page, webmcp }) => {`);
   lines.push(`  await page.goto(${JSON.stringify(url)});`);
-  let emittedPrompt = false;
   for (const c of calls) {
-    if (hasPromptRun && c.via === "agent") {
-      if (!emittedPrompt) {
-        lines.push(`  const run = await promptApi.run(${JSON.stringify(prompt)});`);
-        lines.push(`  expect(run.status).toBe("ok");`);
-        emittedPrompt = true;
-      }
-      continue;
-    }
     const comment = c.via === "agent" ? " // originally made by the agent" : "";
-    lines.push(`  await webmcp.call(${JSON.stringify(c.name)}, ${literal(c.args)});${comment}`);
+    const call = `webmcp.call(${JSON.stringify(c.name)}, ${literal(c.args)})`;
+    const statement = c.error !== undefined || c.canceled ? `await expect(${call}).rejects.toThrow();` : `await ${call};`;
+    lines.push(`  ${statement}${comment}`);
   }
   const expected = toExpectedCalls(calls, { argumentsMode });
   lines.push(`  expect(webmcp).toMatchCalls(${literal(expected)});`);

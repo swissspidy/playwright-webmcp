@@ -280,21 +280,30 @@ test("generateArguments avoids schema-invalid boundaries and respects exclusive/
   assert.equal((sampleValue({ type: "array", minItems: 1e9, items: { type: "string" } }) as unknown[]).length, 1_000);
 });
 
-test("toPlaywrightTest preserves chronological order of direct calls around promptApi.run()", () => {
+test("toPlaywrightTest preserves chronological order, failure recovery, and own __proto__ keys", () => {
+  const protoArgs = JSON.parse('{"__proto__":{"value":1},"query":"hat"}') as Record<string, unknown>;
   const src = toPlaywrightTest({
     name: "ordered",
-    prompt: "Find hats",
     calls: [
       { name: "setup", args: { x: 1 }, via: "fixture", startedAt: 1, durationMs: 1 },
-      { name: "search", args: { q: "hat" }, via: "agent", startedAt: 2, durationMs: 1 },
+      { name: "search", args: protoArgs, error: "boom", via: "agent", startedAt: 2, durationMs: 1 },
       { name: "cleanup", args: {}, via: "fixture", startedAt: 3, durationMs: 1 },
     ],
   });
-  const setupIdx = src.indexOf('webmcp.call("setup"');
-  const promptIdx = src.indexOf('promptApi.run("Find hats")');
-  const cleanupIdx = src.indexOf('webmcp.call("cleanup"');
-  assert.ok(setupIdx !== -1 && promptIdx !== -1 && cleanupIdx !== -1);
-  assert.ok(setupIdx < promptIdx && promptIdx < cleanupIdx);
+  const setupIdx = src.indexOf('await webmcp.call("setup"');
+  const searchIdx = src.indexOf('await expect(webmcp.call("search"');
+  const cleanupIdx = src.indexOf('await webmcp.call("cleanup"');
+  assert.ok(setupIdx !== -1 && searchIdx !== -1 && cleanupIdx !== -1);
+  assert.ok(setupIdx < searchIdx && searchIdx < cleanupIdx);
+  assert.match(src, /await expect\(webmcp\.call\("search",[\s\S]*\)\)\.rejects\.toThrow\(\); \/\/ originally made by the agent/);
+  // Both the call args and toMatchCalls expectation emit computed ["__proto__"] so own data keys survive JSON serialization.
+  const protoMatches = src.match(/\["__proto__"\]: \{\s+value: 1\s+\}/g) ?? [];
+  assert.equal(protoMatches.length, 2);
+  const literalMatch = /webmcp\.call\("search", (\{[\s\S]*?\n  \})\)/.exec(src);
+  assert.ok(literalMatch);
+  const parsed = new Function(`return (${literalMatch[1]});`)() as Record<string, unknown>;
+  assert.equal(Object.getPrototypeOf(parsed), Object.prototype);
+  assert.equal(JSON.stringify(parsed), '{"__proto__":{"value":1},"query":"hat"}');
 });
 
 test("diffContracts and renderToolDocs handle key order and malformed schemas safely", () => {
