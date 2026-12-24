@@ -122,7 +122,7 @@ test("codegen renders a runnable test", () => {
   assert.match(src, /await page.goto\("\/shop"\);/);
   assert.match(src, /async \(\{ page, webmcp \}\)/);
   assert.match(src, /await webmcp.call\("search_products", \{\s+query: "red"\s+\}\);/);
-  assert.match(src, /await webmcp.call\("search_products", \{\s+query: "hat"\s+\}\); \/\/ originally made by the agent/);
+  assert.match(src, /await expect\(webmcp.call\("search_products", \{\s+query: "hat"\s+\}\)\)\.rejects\.toThrow\(\); \/\/ originally made by the agent/);
   assert.match(src, /expect\(webmcp\).toMatchCalls\(/);
 });
 

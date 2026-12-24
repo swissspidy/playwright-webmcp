@@ -15,13 +15,29 @@ export interface CodegenOptions {
   importFrom?: string;
 }
 
+const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+function propertyKey(key: string): string {
+  // `__proto__` in an object literal sets the prototype even when quoted; a computed key creates an own data property.
+  if (key === "__proto__") return '["__proto__"]';
+  return IDENT.test(key) ? key : JSON.stringify(key);
+}
+
+function formatJson(value: unknown, indent: string): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  const next = indent + "  ";
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]";
+    return `[\n${value.map((item) => `${next}${formatJson(item, next)}`).join(",\n")}\n${indent}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length === 0) return "{}";
+  return `{\n${entries.map(([k, v]) => `${next}${propertyKey(k)}: ${formatJson(v, next)}`).join(",\n")}\n${indent}}`;
+}
+
 function literal(value: unknown): string {
-  return (
-    JSON.stringify(value, null, 2)
-      .replace(/\n/g, "\n  ")
-      // Unquote keys that are identifiers. Not after a backslash: that quote is inside a string, not the start of a key.
-      .replace(/(?<!\\)"([A-Za-z_$][A-Za-z0-9_$]*)":/g, "$1:")
-  );
+  const normalized = JSON.parse(JSON.stringify(value ?? null) ?? "null") as unknown;
+  return formatJson(normalized, "  ");
 }
 
 export function toPlaywrightTest(options: CodegenOptions): string {
@@ -32,7 +48,9 @@ export function toPlaywrightTest(options: CodegenOptions): string {
   lines.push(`  await page.goto(${JSON.stringify(url)});`);
   for (const c of calls) {
     const comment = c.via === "agent" ? " // originally made by the agent" : "";
-    lines.push(`  await webmcp.call(${JSON.stringify(c.name)}, ${literal(c.args)});${comment}`);
+    const call = `webmcp.call(${JSON.stringify(c.name)}, ${literal(c.args)})`;
+    const statement = c.error !== undefined || c.canceled ? `await expect(${call}).rejects.toThrow();` : `await ${call};`;
+    lines.push(`  ${statement}${comment}`);
   }
   const expected = toExpectedCalls(calls, { argumentsMode });
   lines.push(`  expect(webmcp).toMatchCalls(${literal(expected)});`);
